@@ -26,9 +26,11 @@ import time
 from dataclasses import asdict
 from pathlib import Path
 
+from openai import OpenAIError
+
 from freedom_clips.config import get_client, load_dotenv
 from freedom_clips.dubbing import cast, fit, speech_check, transcript, translate, voices
-from freedom_clips.dubbing.costs import DEFAULT_LIMIT_USD, CostLog
+from freedom_clips.dubbing.costs import DEFAULT_LIMIT_USD, SPEECH_PRICES, CostLog
 from freedom_clips.dubbing.project import DEFAULT_ROOT, DubProject, Progress, parse_time
 from freedom_clips.ffmpeg import require_ffmpeg, run as run_ffmpeg
 from freedom_clips.plan_cache import make_plan_cache_key
@@ -228,10 +230,12 @@ def _listener(project: DubProject, language: str, progress: Progress):
     file = f"{language}/heard.json"
     known = project.load(file, {"model": model}) or {}
 
-    def listen(paths: list[Path]) -> list[str]:
-        new = [path for path in dict.fromkeys(paths) if path.name not in known]
+    def listen(paths: list[Path], texts: list[str]) -> list[str]:
+        new = {path: text for path, text in zip(paths, texts) if path.name not in known}
         if new:
-            heard = speech_check.listen_back(new, language, model, project.folder / language, progress.note)
+            heard = speech_check.listen_back(
+                list(new), list(new.values()), language, model, project.folder / language, progress.note,
+            )
             known.update(zip((path.name for path in new), heard))
             project.save(file, {"model": model}, known)
         return [known[path.name] for path in paths]
@@ -282,10 +286,12 @@ def audition(args: argparse.Namespace) -> dict:
         run_ffmpeg(["ffmpeg", "-y", "-i", str(wav), "-af", "loudnorm=I=-18:TP=-1.5", "-ar", "48000", "-b:a", "192k",
                     str(folder / f"{args.to}_{engine.name}.mp3")])
         wav.unlink()
-        facts[engine.name] = {"people": people, "cost": costs.total_usd - spent,
-                              "wait": (time.monotonic() - started) / len(samples)}
+        wait = f"{(time.monotonic() - started) / len(samples):.1f} s" if costs.total_usd > spent else "saved earlier"
+        facts[engine.name] = {"people": people, "wait": wait}
     progress.step("checking the wording with local Whisper")
-    heard = _listener(project, args.to, progress)([path for paths in recorded.values() for path in paths])
+    heard = _listener(project, args.to, progress)(
+        [path for paths in recorded.values() for path in paths], [row["text"] for _ in engines for _, row in samples]
+    )
     summary, details = [], []
     for number, engine in enumerate(engines):
         own = heard[number * len(samples):(number + 1) * len(samples)]
@@ -296,13 +302,13 @@ def audition(args: argparse.Namespace) -> dict:
             engine.name, ", ".join(f"{who}: {voice}" for who, voice in facts[engine.name]["people"].items()),
             f"{sum(match.score for match in matches) / len(matches):.0%}", sum(not match.ok for match in matches),
             too_long, f"{sum(len(row['text']) for _, row in samples) / sum(lengths):.1f}",
-            f"${facts[engine.name]['cost']:.3f}", f"{facts[engine.name]['wait']:.1f} s",
+            f"${SPEECH_PRICES[engine.model]:.3f}", facts[engine.name]["wait"],
         ])
         details += [[engine.name, line["id"], row["text"], text, "" if match.ok else "differs"]
                     for (line, row), text, match in zip(samples, own, matches)]
     page = _page(folder / "audition.md", f"{name} voices to choose from", [
         *_table(["Engine", "Voices", "Wording match", "Lines that differ", "Lines too long", "Letters per second",
-                 "Cost", "Wait per line"], summary),
+                 "Cost per minute", "Wait per line"], summary),
         "", f"Lines in each sample: {', '.join(str(line['id']) for line, _ in samples)}.", "",
         *_table(["Engine", "Line", "Text", "Heard", "Check"], details),
     ])
@@ -351,7 +357,7 @@ def voice(args: argparse.Namespace) -> dict:
 
     progress.step(f"voicing {len(rows)} lines in {name} (paid)")
     done = fit.voice_lines(rows, translate.time_for(lines, project.duration), say,
-                           lambda takes: listen([take.audio for take in takes]), shorten, progress.note)
+                           lambda takes, texts: listen([take.audio for take in takes], texts), shorten, progress.note)
     project.save(file, {}, rows)  # shortened lines keep the approved text beside them
 
     folder = project.folder / args.to
@@ -433,8 +439,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         require_ffmpeg()
         summary = args.handler(args)
-    except (ValueError, OSError, RuntimeError, LookupError) as error:
-        print(f"ERROR: {error}", file=sys.stderr)
+    except (ValueError, OSError, RuntimeError, LookupError, OpenAIError) as error:
+        print(f"ERROR: {error}\nFinished work is kept. Run the same command again to continue.", file=sys.stderr)
         return 2
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     return 0

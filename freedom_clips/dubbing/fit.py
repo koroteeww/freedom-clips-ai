@@ -44,7 +44,7 @@ def voice_lines(
     rows: Sequence[dict[str, Any]],
     seconds: dict[int, float],
     say: Callable[[dict[str, Any], int], Take],
-    listen: Callable[[list[Take]], list[str]],
+    listen: Callable[[list[Take], list[str]], list[str]],
     shorten: Callable[[list[tuple[dict[str, Any], int]]], dict[int, str]],
     note: Callable[[str], None],
 ) -> list[Voiced]:
@@ -64,13 +64,13 @@ def voice_lines(
                 row.setdefault("approved", row["text"])
                 row["text"] = shorter[row["id"]]
 
-    for line, heard in zip(lines, listen([line.take for line in lines])):
+    for line, heard in zip(lines, listen([line.take for line in lines], [line.row["text"] for line in lines])):
         line.heard, line.match = heard, compare(line.row["text"], heard)
     wrong = [line for line in lines if not line.match.ok]
     if wrong:
         note(f"{len(wrong)} lines do not match their text, voicing them once more")
         second = [say(line.row, 2) for line in wrong]
-        for line, take, heard in zip(wrong, second, listen(second)):
+        for line, take, heard in zip(wrong, second, listen(second, [line.row["text"] for line in wrong])):
             match = compare(line.row["text"], heard)
             if (match.ok, match.score) > (line.match.ok, line.match.score):
                 line.take, line.heard, line.match = take, heard, match

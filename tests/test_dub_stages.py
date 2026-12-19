@@ -132,6 +132,25 @@ def test_stages_out_of_order_say_what_is_missing(video: Path, capsys, world: Sim
     assert world.said == []
 
 
+def test_service_failure_is_reported_and_finished_lines_are_kept(video: Path, capsys, world: SimpleNamespace, monkeypatch):
+    import openai
+
+    done(capsys, call(video, "translate"))
+    done(capsys, call(video, "choose", "--engine", "gemini"))
+    working = dub_video.voices.speak
+
+    def fail_on_second(*args):
+        if world.said:
+            raise openai.OpenAIError("the service is overloaded")
+        return working(*args)
+
+    monkeypatch.setattr(dub_video.voices, "speak", fail_on_second)
+    assert "overloaded" in refused(capsys, call(video, "voice"))
+    monkeypatch.setattr(dub_video.voices, "speak", working)
+    done(capsys, call(video, "voice"))
+    assert [text for _, _, text in world.said].count("Er schrieb.") == 1
+
+
 def test_untranslated_line_is_never_voiced(video: Path, capsys, world: SimpleNamespace):
     world.texts[2] = "Он писал."
     assert done(capsys, call(video, "translate"))["lines_to_check"] == 1

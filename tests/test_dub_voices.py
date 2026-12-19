@@ -9,9 +9,10 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from freedom_clips.dubbing import fit, voices
+from freedom_clips.dubbing import fit, speech_check, voices
 from freedom_clips.dubbing.costs import CostLog
 from freedom_clips.dubbing.speech_check import compare
+from freedom_clips.dubbing.transcript import Word
 
 pytest.importorskip("websocket")
 
@@ -177,6 +178,21 @@ def test_added_missing_or_different_words_are_caught(heard: str):
     assert not compare(script, heard).ok
 
 
+def test_line_lost_in_the_joined_recording_is_heard_again_alone(tmp_path: Path, monkeypatch):
+    texts = ["Er schrieb ihr jeden Tag.", "Sie wartete auf den Brief."]
+    paths = [voices.write_wav(tmp_path / f"{i}.wav", tone(2.0)) for i in range(2)]
+    lengths = []
+
+    def hear(audio, language, model, on_progress=None):
+        lengths.append(round(len(audio) / 16000, 1))
+        said = texts[0] if len(lengths) == 1 else texts[1]  # the joined recording loses the second line
+        return [Word(word, 0.1 * i, 0.1 * i + 0.1) for i, word in enumerate(said.split())]
+
+    monkeypatch.setattr(speech_check, "hear", hear)
+    assert speech_check.listen_back(paths, texts, "de", "m", tmp_path, lambda message: None) == texts
+    assert lengths == [7.0, 2.0]
+
+
 # ---------- fitting ----------
 
 class Studio:
@@ -192,7 +208,7 @@ class Studio:
         self.said.append((row["text"], take))
         return fit.Take((row["text"], take), len(row["text"]) / 10)
 
-    def listen(self, takes: list[fit.Take]) -> list[str]:
+    def listen(self, takes: list[fit.Take], texts: list[str]) -> list[str]:
         return [self.heard.get(take.audio, take.audio[0]) for take in takes]
 
     def shorten(self, rows: list[tuple[dict, int]]) -> dict[int, str]:

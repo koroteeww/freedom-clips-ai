@@ -32,9 +32,13 @@ def compare(script: str, heard: str) -> Match:
 
 
 def listen_back(
-    paths: Sequence[Path], language: str, model: str, work: Path, on_progress: Callable[[str], None]
+    paths: Sequence[Path], scripts: Sequence[str], language: str, model: str, work: Path, on_progress: Callable[[str], None]
 ) -> list[str]:
-    """What is heard in each file. They are joined first, which is much faster than one by one."""
+    """What is heard in each file.
+
+    The files are joined first, which is much faster than one by one. Whisper sometimes skips
+    a piece of a long recording, so a line that does not match is heard again on its own.
+    """
     if not paths:
         return []
     joined, places, at = b"", [], 0.0
@@ -47,7 +51,16 @@ def listen_back(
     whole = write_wav(work / "check_24k.wav", joined)
     audio = read_wav(extract_speech(whole, work / "check_16k.wav", 0.0, at))
     words = hear(audio, language, model, lambda t: on_progress(f"checked {min(t, at):.0f} of {at:.0f} s"))
-    return [
+    heard = [
         " ".join(word.text for word in words if first <= (word.start + word.end) / 2 < last)
         for first, last in places
     ]
+    for number, (path, script) in enumerate(zip(paths, scripts)):
+        if compare(script, heard[number]).ok:
+            continue
+        on_progress(f"listening to {path.name} again on its own")
+        alone = read_wav(extract_speech(path, work / "check_16k.wav", 0.0, seconds(read_pcm(path))))
+        again = " ".join(word.text for word in hear(alone, language, model))
+        if compare(script, again).score > compare(script, heard[number]).score:
+            heard[number] = again
+    return heard
