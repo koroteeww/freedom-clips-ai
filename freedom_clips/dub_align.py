@@ -394,6 +394,62 @@ def _concat(files: Sequence[Path], list_path: Path, out: Path, *, verbose: bool)
     run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(list_path), "-c", "copy", str(out)], verbose=verbose)
 
 
+def render_dub_track(
+    plan: AlignmentPlan,
+    measured: Sequence[float],
+    work_dir: Path,
+    *,
+    background: Path | None = None,
+    background_volume: float = 0.2,
+    verbose: bool = False,
+) -> tuple[Path, Path | None, list[dict]]:
+    """The dub (and the background) as WAV files, sample-exact for the ``measured`` segment lengths."""
+    slot_files: list[Path] = []
+    bg_files: list[Path] = []
+    timeline: list[dict] = []
+    out_cursor = 0.0
+    sample_cursor = 0
+    n = 0
+    for seg_i, (seg, seg_measured) in enumerate(zip(plan.segments, measured)):
+        nominal = seg.out_duration
+        scale = seg_measured / nominal if nominal > EPS else 1.0
+        seg_start_sample = sample_cursor
+        for slot in seg.slots:
+            slot_out = slot.out_duration * scale
+            end_sample = round((out_cursor + slot_out) * SAMPLE_RATE)
+            samples = max(1, end_sample - sample_cursor)
+            path = work_dir / f"a_{n:05d}.wav"
+            _render_slot_audio(slot, path, samples, verbose=verbose)
+            slot_files.append(path)
+            if slot.line is not None:
+                start_t = sample_cursor / SAMPLE_RATE
+                timeline.append(
+                    {
+                        "index": slot.line.index,
+                        "start": start_t,
+                        "end": start_t + min(slot.line.dub_duration / slot.audio_tempo, samples / SAMPLE_RATE),
+                        "text": slot.line.text,
+                    }
+                )
+            sample_cursor += samples
+            out_cursor += slot_out
+            n += 1
+        if background is not None:
+            bg_path = work_dir / f"b_{seg_i:05d}.wav"
+            _render_background(
+                background, seg, bg_path, sample_cursor - seg_start_sample, background_volume, verbose=verbose
+            )
+            bg_files.append(bg_path)
+
+    dub_wav = work_dir / "dub.wav"
+    _concat(slot_files, work_dir / "audio_list.txt", dub_wav, verbose=verbose)
+    bg_wav = None
+    if bg_files:
+        bg_wav = work_dir / "background.wav"
+        _concat(bg_files, work_dir / "background_list.txt", bg_wav, verbose=verbose)
+    return dub_wav, bg_wav, timeline
+
+
 @dataclass
 class RenderResult:
     output: Path
@@ -444,51 +500,13 @@ def render_alignment(
         video_track = video
 
     # 2. Audio: sample-exact per slot, boundaries derived from measured video.
-    slot_files: list[Path] = []
-    bg_files: list[Path] = []
-    timeline: list[dict] = []
-    out_cursor = 0.0
-    sample_cursor = 0
-    n = 0
-    for seg_i, (seg, seg_measured) in enumerate(zip(plan.segments, measured)):
-        nominal = seg.out_duration
-        scale = seg_measured / nominal if nominal > EPS else 1.0
-        seg_start_sample = sample_cursor
-        for slot in seg.slots:
-            slot_out = slot.out_duration * scale
-            end_sample = round((out_cursor + slot_out) * SAMPLE_RATE)
-            samples = max(1, end_sample - sample_cursor)
-            path = work_dir / f"a_{n:05d}.wav"
-            _render_slot_audio(slot, path, samples, verbose=verbose)
-            slot_files.append(path)
-            if slot.line is not None:
-                start_t = sample_cursor / SAMPLE_RATE
-                timeline.append(
-                    {
-                        "index": slot.line.index,
-                        "start": start_t,
-                        "end": start_t + min(slot.line.dub_duration / slot.audio_tempo, samples / SAMPLE_RATE),
-                        "text": slot.line.text,
-                    }
-                )
-            sample_cursor += samples
-            out_cursor += slot_out
-            n += 1
-        if background is not None:
-            bg_path = work_dir / f"b_{seg_i:05d}.wav"
-            _render_background(
-                background, seg, bg_path, sample_cursor - seg_start_sample, background_volume, verbose=verbose
-            )
-            bg_files.append(bg_path)
-
-    dub_wav = work_dir / "dub.wav"
-    _concat(slot_files, work_dir / "audio_list.txt", dub_wav, verbose=verbose)
+    dub_wav, bg_wav, timeline = render_dub_track(
+        plan, measured, work_dir, background=background, background_volume=background_volume, verbose=verbose
+    )
 
     # 3. Mux (optionally mixing the time-warped background under the dub).
     cmd = ["ffmpeg", "-y", "-i", str(video_track), "-i", str(dub_wav)]
-    if bg_files:
-        bg_wav = work_dir / "background.wav"
-        _concat(bg_files, work_dir / "background_list.txt", bg_wav, verbose=verbose)
+    if bg_wav is not None:
         cmd += [
             "-i", str(bg_wav),
             "-filter_complex", "[1:a][2:a]amix=inputs=2:duration=first:normalize=0[aout]",
@@ -608,5 +626,6 @@ __all__ = [
     "lines_from_srt_and_dir",
     "plan_alignment",
     "render_alignment",
+    "render_dub_track",
     "write_timeline_srt",
 ]

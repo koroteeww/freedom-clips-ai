@@ -24,4 +24,4 @@ Tasks run in this order. Each ends in one commit with its tests.
 - Hindi words with vowel signs stay whole when text is split into words.
 - A dub that is 6 dB too quiet is reported as outside the loudness target.
 - A line placed 1.4 s late appears in the list with its time.
-- A committed fixture with only index, start, end and raw duration of the 713 July lines gives 381 lines above 1.35x.
+- A line that starts 1.4 s late, a dub that is 6 dB too quiet and a line marked for listening are all named.

@@ -38,7 +38,7 @@ Implements [specification.md](specification.md) under the [constitution](../cons
 1. Build the speech and realtime adapters behind one small interface that returns WAV audio.
 2. Audition two lines of every speaker per language in each engine, with a different voice for each speaker.
 3. Produce labelled samples and a table of wording match, natural length, cost and response time.
-4. Save Ivan's choice of engine and voices in `cast.json`.
+4. Save Ivan's choice of engine and voices in `cast.json`. Several engines can be chosen for one language and are kept side by side, because the final choice is made on a longer part. Wording shortened for one engine never changes the approved translation.
 5. Transcribe every voiced line back with spec 002's local Whisper, joining the lines into one recording because that is several times faster. Compare by characters, because Whisper spells Hindi words in its own way. Then voice a mismatched line once more, keep the better of the two, and mark it for listening if it still differs.
 6. Trim silence at the edges of each voiced line, then run the fit in KTD7's order.
 7. End the stage with a list of mismatches and of shortened lines, showing the Russian, approved and new text.

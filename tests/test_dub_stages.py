@@ -99,12 +99,12 @@ def test_all_stages_in_order(video: Path, capsys, world: SimpleNamespace):
     assert done(capsys, call(video, "choose", "--engine", "gemini", "--voice", "she=Leda"))["voices"] == {
         "he": "Charon", "she": "Leda"}
 
-    summary = done(capsys, call(video, "voice"))
+    (summary,) = done(capsys, call(video, "voice"))["engines"]
     assert (summary["lines"], summary["shortened"], summary["to_listen"], summary["do_not_fit"]) == (2, 1, [], [])
-    manifest = json.loads((folder(video) / "de" / "manifest.json").read_text(encoding="utf-8"))
+    manifest = json.loads((folder(video) / "de" / "gemini" / "manifest.json").read_text(encoding="utf-8"))
     assert [(row["index"], row["start"], row["text"]) for row in manifest] == [(2, 2.0, "Er schrieb."), (3, 5.0, SHORT)]
     assert 1.0 <= manifest[1]["tempo"] <= 1.1
-    assert all((folder(video) / "de" / row["audio"]).is_file() for row in manifest)
+    assert all((folder(video) / "de" / "gemini" / row["audio"]).is_file() for row in manifest)
     page = Path(summary["review"]).read_text(encoding="utf-8")
     assert f"| 3 | Она ждала. | {LONG} | {SHORT} |" in page
 
@@ -121,6 +121,39 @@ def test_repeated_run_is_free_and_an_edit_voices_one_line(video: Path, capsys, w
     path.write_text(path.read_text(encoding="utf-8").replace("Er schrieb.", "Er schrieb ihr."), encoding="utf-8")
     done(capsys, call(video, "voice"))
     assert world.said[said:] == [("gemini", "Charon", "Er schrieb ihr.")]
+
+
+def test_render_and_report_finish_the_dub(video: Path, capsys, world: SimpleNamespace):
+    run = call(video, "report")[:-2]  # the report covers every language
+    assert "render" in refused(capsys, run)
+    done(capsys, call(video, "translate"))
+    done(capsys, call(video, "choose", "--engine", "gemini"))
+    assert "voice" in refused(capsys, call(video, "render"))
+    done(capsys, call(video, "voice"))
+    (dub,) = done(capsys, call(video, "render"))["dubs"]
+    assert Path(dub["video"]).name == "film_de_gemini.mp4"
+    assert SHORT in Path(dub["subtitles"]).read_text(encoding="utf-8")
+    summary = done(capsys, run)
+    assert summary["problems"] == {"de/gemini": []}
+    page = Path(summary["review"]).read_text(encoding="utf-8")
+    assert "| de/gemini | 2 of 2 |" in page and "- хвост." in page
+
+
+def test_two_engines_are_kept_side_by_side(video: Path, capsys, world: SimpleNamespace):
+    done(capsys, call(video, "translate"))
+    done(capsys, call(video, "choose", "--engine", "realtime"))
+    done(capsys, call(video, "choose", "--engine", "gemini"))
+    translation = (folder(video) / "de" / "translation.json").read_bytes()
+    summary = done(capsys, call(video, "voice"))
+    assert [item["engine"] for item in summary["engines"]] == ["realtime", "gemini"]
+    for engine in ("realtime", "gemini"):
+        manifest = json.loads((folder(video) / "de" / engine / "manifest.json").read_text(encoding="utf-8"))
+        assert [row["text"] for row in manifest] == ["Er schrieb.", SHORT]
+    # Wording shortened for one voice must not change the approved text that the other one starts from.
+    assert (folder(video) / "de" / "translation.json").read_bytes() == translation
+    said = len(world.said)
+    assert len(done(capsys, call(video, "voice", "--engine", "gemini"))["engines"]) == 1
+    assert len(world.said) == said
 
 
 def test_stages_out_of_order_say_what_is_missing(video: Path, capsys, world: SimpleNamespace):

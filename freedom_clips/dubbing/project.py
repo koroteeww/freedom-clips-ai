@@ -26,8 +26,9 @@ def parse_time(text: str) -> float:
     raise ValueError(f"Not a time: {text!r}. Use seconds, MM:SS or HH:MM:SS.")
 
 
-def _write_text(path: Path, text: str) -> None:
+def write_text(path: Path, text: str) -> None:
     """Replace a file in one step, so an interruption cannot leave half of it."""
+    path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.name + ".tmp")
     temporary.write_text(text, encoding="utf-8")
     os.replace(temporary, path)
@@ -96,7 +97,7 @@ class DubProject:
         """Store a stage's result with a key of everything it was made from."""
         path = self.folder / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        _write_text(path, json.dumps({"key": self._key(inputs), "data": data}, ensure_ascii=False, indent=2) + "\n")
+        write_text(path, json.dumps({"key": self._key(inputs), "data": data}, ensure_ascii=False, indent=2) + "\n")
         return path
 
     def load(self, name: str, inputs: dict[str, Any]) -> Any | None:
@@ -119,7 +120,7 @@ class DubProject:
         """Change a saved result without changing what it was made from."""
         path = self.folder / name
         stored = json.loads(path.read_text(encoding="utf-8"))
-        _write_text(path, json.dumps({**stored, "data": data}, ensure_ascii=False, indent=2) + "\n")
+        write_text(path, json.dumps({**stored, "data": data}, ensure_ascii=False, indent=2) + "\n")
 
 
 class Progress:

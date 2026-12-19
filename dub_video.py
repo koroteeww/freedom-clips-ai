@@ -8,8 +8,10 @@ Stages, in order. Give every stage the same --video, --start and --end.
     prepare     lines.json (text, times, speakers), cast.json (male or female), review.md
     translate   <language>/translation.json and translation.md
     audition    <language>/audition/: the same lines in every voice engine
-    choose      writes the chosen engine and voices into cast.json
-    voice       <language>/manifest.json, the voiced lines, and voice.md with lines to check
+    choose      writes an engine and its voices into cast.json; several engines can be chosen
+    voice       <language>/<engine>/: manifest.json, and voice.md with lines to check
+    render      <language>/<engine>/: the dubbed video, its subtitles, and the voice alone
+    report      report.md compares every finished dub
 
 Check each stage's .md page before starting the next one. Text can be corrected in
 the .json files: running a stage again keeps the corrections and pays only for
@@ -29,9 +31,9 @@ from pathlib import Path
 from openai import OpenAIError
 
 from freedom_clips.config import get_client, load_dotenv
-from freedom_clips.dubbing import cast, fit, speech_check, transcript, translate, voices
+from freedom_clips.dubbing import cast, fit, quality, render, speech_check, transcript, translate, voices
 from freedom_clips.dubbing.costs import DEFAULT_LIMIT_USD, SPEECH_PRICES, CostLog
-from freedom_clips.dubbing.project import DEFAULT_ROOT, DubProject, Progress, parse_time
+from freedom_clips.dubbing.project import DEFAULT_ROOT, DubProject, Progress, parse_time, write_text
 from freedom_clips.ffmpeg import require_ffmpeg, run as run_ffmpeg
 from freedom_clips.plan_cache import make_plan_cache_key
 from freedom_clips.srt import seconds_to_srt_time
@@ -324,31 +326,48 @@ def choose(args: argparse.Namespace) -> dict:
     wishes = dict(item.split("=", 1) for item in args.voice)
     people = voices.assign(voices.ENGINES[args.engine], lines, speakers, wishes)
     for name, voice in people.items():
-        speakers[name]["voices"][args.to] = {"engine": args.engine, "voice": voice}
+        speakers[name]["voices"].setdefault(args.to, {})[args.engine] = voice
     project.update("cast.json", speakers)
     return {"stage": "choose", "language": args.to, "engine": args.engine, "voices": people}
 
 
-def voice(args: argparse.Namespace) -> dict:
+def _chosen(args: argparse.Namespace, lines: list[dict], speakers: dict) -> dict[str, dict[str, str]]:
+    """Engine -> speaker -> voice, for every engine chosen for this language (or only those asked for)."""
+    dubbed = dict.fromkeys(line["speaker"] for line in lines if line["dub"])
+    chosen: dict[str, dict[str, str]] = {}
+    for speaker in dubbed:
+        for engine, voice in speakers[speaker]["voices"].get(args.to, {}).items():
+            chosen.setdefault(engine, {})[speaker] = voice
+    if args.engine:
+        chosen = {name: chosen.get(name, {}) for name in args.engine}
+    if not chosen or any(len(people) < len(dubbed) for people in chosen.values()):
+        raise ValueError(f"Not every speaker has a {translate.language_name(args.to)} voice. Run the choose stage first.")
+    for engine, people in chosen.items():
+        voices.assign(voices.ENGINES[engine], lines, speakers, people)  # refuses a voice that does not suit
+    return chosen
+
+
+def _voice_with(
+    args: argparse.Namespace, project: DubProject, lines: list[dict], speakers: dict, costs: CostLog,
+    engine: voices.Engine, people: dict[str, str],
+) -> dict:
     name = translate.language_name(args.to)
-    project, lines, speakers, costs = _open(args)
     rows = _speakable(project, args.to)
     by_id = {line["id"]: line for line in lines}
-    people: dict[str, tuple[voices.Engine, str]] = {}
-    for speaker in dict.fromkeys(by_id[row["id"]]["speaker"] for row in rows):
-        chosen = speakers[speaker]["voices"].get(args.to)
-        if not chosen:
-            raise ValueError(f"No {name} voice chosen for {speaker}. Run the choose stage first.")
-        voices.assign(voices.ENGINES[chosen["engine"]], lines, speakers, {speaker: chosen["voice"]})  # is it suitable?
-        people[speaker] = (voices.ENGINES[chosen["engine"]], chosen["voice"])
-    progress = Progress(project.folder, f"voice {args.to}", total=2)
+    progress = Progress(project.folder, f"voice {args.to} {engine.name}", total=1)
     record = _recorder(project, costs, speakers, args.to, "voice")
     listen = _listener(project, args.to, progress)
-    file = f"{args.to}/translation.json"
+
+    # Wording shortened for this voice. The approved translation itself is never changed.
+    wording_file = f"{args.to}/{engine.name}/wording.json"
+    wording = {row["id"]: row for row in project.load(wording_file, {}) or []}
+    for row in rows:
+        if row["id"] in wording and wording[row["id"]]["approved"] == row["text"]:
+            row.update(wording[row["id"]])
 
     def say(row: dict, take: int) -> fit.Take:
-        line = by_id[row["id"]]
-        path = record(line, row["text"], *people[line["speaker"]], take)
+        speaker = by_id[row["id"]]["speaker"]
+        path = record(by_id[row["id"]], row["text"], engine, people[speaker], take)
         progress.note(f"line {row['id']} of {rows[-1]['id']}")
         return fit.Take(path, voices.seconds(voices.read_pcm(path)))
 
@@ -358,23 +377,24 @@ def voice(args: argparse.Namespace) -> dict:
     progress.step(f"voicing {len(rows)} lines in {name} (paid)")
     done = fit.voice_lines(rows, translate.time_for(lines, project.duration), say,
                            lambda takes, texts: listen([take.audio for take in takes], texts), shorten, progress.note)
-    project.save(file, {}, rows)  # shortened lines keep the approved text beside them
+    project.save(wording_file, {}, [
+        {"id": row["id"], "approved": row.get("approved", row["text"]), "text": row["text"], "rewrites": row["rewrites"]}
+        for row in rows if row.get("rewrites")
+    ])
 
-    folder = project.folder / args.to
+    folder = project.folder / args.to / engine.name
     manifest = [
         {"index": item.row["id"], "start": by_id[item.row["id"]]["start"], "end": by_id[item.row["id"]]["end"],
          "speaker": by_id[item.row["id"]]["speaker"], "text": item.row["text"],
-         "audio": item.take.audio.relative_to(folder).as_posix(), "raw_duration": round(item.take.seconds, 3),
-         "tempo": round(item.tempo, 3), "fits": item.fits, "match": item.match.score, "review": item.review}
+         "audio": Path(os.path.relpath(item.take.audio, folder)).as_posix(),
+         "raw_duration": round(item.take.seconds, 3), "tempo": round(item.tempo, 3), "fits": item.fits,
+         "match": item.match.score, "review": item.review}
         for item in done
     ]
-    path = folder / "manifest.json"
-    temporary = path.with_name("manifest.json.tmp")
-    temporary.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    os.replace(temporary, path)
-    shortened = [row for row in rows if "approved" in row]
+    write_text(folder / "manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
+    shortened = [row for row in rows if row.get("approved", row["text"]) != row["text"]]
     check = [item for item in done if item.review]
-    page = _page(folder / "voice.md", f"{name} voiced lines to review", [
+    page = _page(folder / "voice.md", f"{name} lines voiced by {engine.name}, to review", [
         "## Shortened lines", "",
         *_table(["Line", "Original", "Approved", "Now"],
                 [[row["id"], row["source"], row["approved"], row["text"]] for row in shortened]),
@@ -383,9 +403,82 @@ def voice(args: argparse.Namespace) -> dict:
                 [[item.row["id"], item.take.audio.name, item.row["text"], "; ".join(item.review)] for item in check]),
     ])
     progress.finish(f"{len(done)} lines voiced, {len(shortened)} shortened, {len(check)} to listen to")
-    return {"stage": "voice", "language": args.to, "lines": len(done), "shortened": len(shortened),
+    return {"engine": engine.name, "lines": len(done), "shortened": len(shortened),
             "to_listen": [item.row["id"] for item in check], "do_not_fit": [i.row["id"] for i in done if not i.fits],
-            "fastest": round(max((item.tempo for item in done), default=1.0), 2), "review": page,
+            "fastest": round(max((item.tempo for item in done), default=1.0), 2), "review": page}
+
+
+def voice(args: argparse.Namespace) -> dict:
+    translate.language_name(args.to)
+    project, lines, speakers, costs = _open(args)
+    _speakable(project, args.to)
+    results = [
+        _voice_with(args, project, lines, speakers, costs, voices.ENGINES[engine], people)
+        for engine, people in _chosen(args, lines, speakers).items()
+    ]
+    return {"stage": "voice", "language": args.to, "engines": results, "spent_usd": round(costs.total_usd, 4)}
+
+
+# ---------- render and report ----------
+
+
+def _dub_files(project: DubProject, language: str, engine: str) -> render.Dub:
+    folder = project.folder / language / engine
+    out = folder / f"{project.video.stem}_{language}_{engine}"
+    return render.Dub(*(out.with_name(out.name + end) for end in (".mp4", "_voice.mp3", ".srt", "_voice.wav")),
+                      folder / "manifest.json")
+
+
+def render_stage(args: argparse.Namespace) -> dict:
+    name = translate.language_name(args.to)
+    project, lines, _, _ = _open(args)
+    voiced = [path.parent.name for path in sorted((project.folder / args.to).glob("*/manifest.json"))]
+    engines = args.engine or voiced
+    if not engines or set(engines) - set(voiced):
+        raise RuntimeError(f"No {name} lines voiced by {', '.join(engines) or 'any engine'}. Run the voice stage first.")
+    results = []
+    for engine in engines:
+        progress = Progress(project.folder, f"render {args.to} {engine}", total=4)
+        files = _dub_files(project, args.to, engine)
+        dub = render.render_dub(project.part(), files.manifest, lines, files.video.with_suffix(""), args.to,
+                                project.duration, progress.step)
+        progress.finish(f"ready: {dub.video.name}")
+        results.append({"engine": engine, "video": str(dub.video.resolve()), "voice": str(dub.audio.resolve()),
+                        "subtitles": str(dub.subtitles.resolve())})
+    return {"stage": "render", "language": args.to, "dubs": results}
+
+
+def report(args: argparse.Namespace) -> dict:
+    project, lines, _, costs = _open(args)
+    found = sorted(path for path in project.folder.glob("*/*/manifest.json")
+                   if _dub_files(project, path.parent.parent.name, path.parent.name).video.exists())
+    if not found:
+        raise RuntimeError("No finished dubs yet. Run the render stage first.")
+    progress = Progress(project.folder, "report", total=len(found))
+    results = {}
+    for path in found:
+        language, engine = path.parent.parent.name, path.parent.name
+        progress.step(f"checking {language} {engine}")
+        results[f"{language}/{engine}"] = quality.check(project.part(), _dub_files(project, language, engine), lines)
+    write_text(project.folder / "report.json", json.dumps(results, ensure_ascii=False, indent=2) + "\n")
+    rows = [
+        [key, f"{item['lines']} of {sum(line['dub'] for line in lines)}", f"{item['median_start_error']:.2f} s",
+         f"{item['largest_start_error']:.2f} s", item["lines_sped_up"], f"{item['fastest']:.2f}x",
+         f"{item['wording_match']:.0%}", f"{item['dub_lufs']:.1f} / {item['film_lufs']:.1f}", item["true_peak"],
+         len(item["problems"])]
+        for key, item in results.items()
+    ]
+    body = _table(["Dub", "Lines", "Typical start error", "Largest", "Sped up", "Fastest", "Wording match",
+                   "Loudness, dub / film", "Peak", "To check"], rows)
+    edges = [f"- {line['text']}" for line in lines if not line["dub"]]
+    if edges:
+        body += ["", "## Not dubbed, cut by the edge of the part", "", *edges]
+    for key, item in results.items():
+        if item["problems"]:
+            body += ["", f"## {key}: to check", "", *(f"- {problem}" for problem in item["problems"])]
+    body += ["", f"Spent in this run folder: ${costs.total_usd:.2f}. All voices are AI-generated."]
+    page = _page(project.folder / "report.md", "Dub report", body)
+    return {"stage": "report", "problems": {key: item["problems"] for key, item in results.items()}, "review": page,
             "spent_usd": round(costs.total_usd, 4)}
 
 
@@ -429,7 +522,15 @@ def build_parser() -> argparse.ArgumentParser:
     stage.set_defaults(handler=choose)
 
     stage = stages.add_parser("voice", parents=[run, to, wording], help="Voice every line and fit it to its time")
+    stage.add_argument("--engine", action="append", choices=list(voices.ENGINES),
+                       help="Only this engine (default: every engine chosen for the language)")
     stage.set_defaults(handler=voice)
+
+    stage = stages.add_parser("render", parents=[run, to], help="Mix the voiced lines with the film's sound")
+    stage.add_argument("--engine", action="append", choices=list(voices.ENGINES), help="Only this engine (default: all)")
+    stage.set_defaults(handler=render_stage)
+
+    stages.add_parser("report", parents=[run], help="Measure every finished dub").set_defaults(handler=report)
     return parser
 
 
