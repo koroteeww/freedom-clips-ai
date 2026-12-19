@@ -567,7 +567,7 @@ Everything is kept in `dub_runs/`. Corrections made by hand in the JSON files su
 
 - **Lines that are too long** are reworded first and sped up by at most 1.25x. A line that still does not fit stops the render and is named. Nothing is cut off, and the picture is never slowed down.
 - **Languages:** every language that OpenAI's speech guide lists. English, German and Hindi have been tested.
-- **Speed:** recognition with local Whisper `medium` takes a little longer than the sound itself on a laptop without a graphics card, once in `prepare` and once per voiced engine.
+- **Speed:** recognition with local Whisper `medium` runs once in `prepare` and once per voiced engine. On a laptop without a graphics card it took about 1 to 2 times the length of the sound in Russian, German and English, and 3 to 6 times in Hindi.
 - **Closing models:** OpenAI closes `gpt-4o-mini-tts` (engine `openai-old`) on 2027-01-06, and `gpt-4o-transcribe-diarize` and `whisper-1` on 2027-02-26. This workflow needs none of them.
 - **Disclosure:** the voices are AI-generated, and the files say so in their metadata. OpenAI requires that listeners are told, so say it where you publish. Make sure you have the rights to the film and the consent of the people in it.
 
