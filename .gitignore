@@ -43,3 +43,6 @@ real_example/
 Thumbs.db
 .idea/
 .vscode/
+
+# Dubbing runs: films, transcripts, voices, costs
+dub_runs/
