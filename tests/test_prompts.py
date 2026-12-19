@@ -51,3 +51,11 @@ def test_continuous_schema_documents_seconds_only_timestamps():
         description = clip_props[field]["description"].lower()
         assert "absolute timestamp in seconds" in description
         assert "never use mm.ss" in description
+
+
+def test_dubbing_prompts_name_no_film_person_or_country():
+    from freedom_clips.prompts.dubbing import shorten_instructions, translate_instructions
+
+    text = (translate_instructions("Spanish", "Turkish") + shorten_instructions("Turkish")).lower()
+    for word in ("tretyakov", "pavel", "russia", "moscow", "gallery", "museum", "german", "hindi"):
+        assert word not in text

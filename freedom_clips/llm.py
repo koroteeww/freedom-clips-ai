@@ -6,6 +6,23 @@ import time
 from typing import Any
 
 
+class TruncatedResponse(RuntimeError):
+    """The answer was cut by the output limit, so repeating the same request would waste money."""
+
+
+def _request(client: Any, meter: Any | None, **request: Any) -> Any:
+    """One paid request. ``meter`` checks the budget before it and records the cost after it."""
+    if meter is not None:
+        meter.before(request)
+    response = client.responses.create(**request)
+    if meter is not None:
+        meter.after(response)
+    details = getattr(response, "incomplete_details", None)
+    if getattr(details, "reason", None) == "max_output_tokens":
+        raise TruncatedResponse(f"{request['model']} was cut at {request['max_output_tokens']} output tokens")
+    return response
+
+
 def _status_code(exc: Exception) -> int | None:
     value = getattr(exc, "status_code", None)
     try:
@@ -48,13 +65,16 @@ def _plain_json_fallback(
     user_input: str,
     schema: dict[str, Any],
     max_output_tokens: int,
+    meter: Any | None,
 ) -> dict[str, Any]:
     fallback_input = (
         user_input
         + "\n\nReturn valid JSON only. Match this JSON Schema exactly:\n"
         + json.dumps(schema, ensure_ascii=False)
     )
-    response = client.responses.create(
+    response = _request(
+        client,
+        meter,
         model=model,
         instructions=instructions,
         input=fallback_input,
@@ -73,6 +93,7 @@ def call_structured_json(
     schema_name: str,
     max_output_tokens: int = 5000,
     retries: int = 2,
+    meter: Any | None = None,
 ) -> dict[str, Any]:
     """Call the Responses API with strict JSON Schema output.
 
@@ -84,7 +105,9 @@ def call_structured_json(
     last_error: Exception | None = None
     for attempt in range(retries + 1):
         try:
-            response = client.responses.create(
+            response = _request(
+                client,
+                meter,
                 model=model,
                 instructions=instructions,
                 input=user_input,
@@ -102,13 +125,13 @@ def call_structured_json(
                 return json.loads(response.output_text)
             except json.JSONDecodeError:
                 return _plain_json_fallback(
-                    client, model, instructions, user_input, schema, max_output_tokens
+                    client, model, instructions, user_input, schema, max_output_tokens, meter
                 )
         except Exception as exc:
             last_error = exc
             if _looks_like_structured_output_error(exc):
                 return _plain_json_fallback(
-                    client, model, instructions, user_input, schema, max_output_tokens
+                    client, model, instructions, user_input, schema, max_output_tokens, meter
                 )
             if not _is_retryable(exc) or attempt >= retries:
                 raise
