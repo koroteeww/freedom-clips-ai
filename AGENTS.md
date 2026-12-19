@@ -46,6 +46,14 @@ If the JSON schema changes:
 - consider backward compatibility for existing plan files;
 - add or update tests.
 
+## Dubbing (`dub_video.py`, `freedom_clips/dubbing/`)
+
+- Start from `docs/specs/`. Change the specification first, then the code.
+- Never cut a spoken word or slow the picture to make a dub fit. Stop and name the line.
+- Every paid request goes through `CostLog.check` before it and `CostLog.record` after it.
+- Save results with a key of what they were made from, and never overwrite corrections made by hand.
+- `dub_runs/` holds films, transcripts and costs. This repository is public: never commit it.
+
 ## Dependency philosophy
 
 Prefer the standard library plus:

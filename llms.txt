@@ -4,6 +4,7 @@ Freedom Clips AI is an open-source Python toolkit for turning long videos plus S
 
 Canonical capabilities:
 - Continuous OpusClip-like clipping: ai_opusclip.py
+- Film dubbing in reviewed stages (transcript, cast, translation, voices, mix, report): dub_video.py / freedom_clips/dubbing/
 - Dub-to-video timing alignment (drift-free): dub_align_video.py / freedom_clips/dub_align.py
 - Multi-segment original-footage montage clipping: ai_viral_montage_clips.py
 - Topic-agnostic and language-agnostic prompt defaults
@@ -42,7 +43,11 @@ Architecture:
 - freedom_clips/text_overlay.py: local hook/overlay rendering
 - freedom_clips/ffmpeg.py: final video rendering
 - freedom_clips/prompts/: LLM prompt builders and schemas
+- freedom_clips/config.py: keys and models from the environment or .env
+- freedom_clips/dubbing/: project folder, costs, transcript, cast, translate, voices, speech_check, fit, render, quality
+- webrtc_preview/: live translation page
 
 Best entry point for users: README.md
 Best entry point for coding agents: AGENTS.md
 Design specification: docs/CODE_REVIEW_SPEC.md
+Dubbing specifications: docs/specs/README.md

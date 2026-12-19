@@ -538,13 +538,48 @@ These phrases describe actual project capabilities rather than separate landing-
 
 ## Dubbing, translation and transcription tools
 
-These standalone scripts predate the 0.2.0 refactor. They work, but they do not use the shared `freedom_clips/` package yet.
+### Dubbing a film: `dub_video.py`
+
+`dub_video.py` turns a video, or a part of it, into a dubbed version in another language. It works in stages, and each stage ends with a page for a person to check.
+
+```bash
+pip install -e .[dub]
+python dub_video.py prepare   --video film.mp4 --start 51:00 --end 54:00 --language ru
+python dub_video.py translate --video film.mp4 --start 51:00 --end 54:00 --to de --glossary terms.json
+python dub_video.py audition  --video film.mp4 --start 51:00 --end 54:00 --to de
+python dub_video.py choose    --video film.mp4 --start 51:00 --end 54:00 --to de --engine realtime
+python dub_video.py voice     --video film.mp4 --start 51:00 --end 54:00 --to de
+python dub_video.py render    --video film.mp4 --start 51:00 --end 54:00 --to de
+python dub_video.py report    --video film.mp4 --start 51:00 --end 54:00
+```
+
+| Stage | What it does | Check before going on | Sent to a service |
+|---|---|---|---|
+| `prepare` | Transcript with measured times, speakers, male or female voices | `review.md` | Sound of the part, to OpenRouter and ElevenLabs. Not with `--labels`. |
+| `translate` | Translation that can be spoken in each line's time | `<language>/translation.md` | Transcript and glossary, to OpenAI |
+| `audition` | The same lines in every voice engine | the MP3 samples and `audition.md` | Six lines of the translation, to each engine |
+| `choose` | Saves an engine and its voices; several engines can be kept side by side | | |
+| `voice` | Voices every line, shortens lines that are too long, transcribes each recording back | `<language>/<engine>/voice.md` | Translation, to the chosen engine; long lines, to OpenAI |
+| `render` | Mixes the voice with the film's sound; writes MP4, SRT and the voice alone | the video | |
+| `report` | Measures every finished dub | `report.md` | |
+
+Everything is kept in `dub_runs/`. Corrections made by hand in the JSON files survive a second run, which pays only for lines that changed. A run folder stops at $5 unless `--limit-usd` says otherwise.
+
+- **Lines that are too long** are reworded first and sped up by at most 1.25x. A line that still does not fit stops the render and is named. Nothing is cut off, and the picture is never slowed down.
+- **Languages:** every language that OpenAI's speech guide lists. English, German and Hindi have been tested.
+- **Speed:** recognition with local Whisper `medium` takes a little longer than the sound itself on a laptop without a graphics card, once in `prepare` and once per voiced engine.
+- **Closing models:** OpenAI closes `gpt-4o-mini-tts` (engine `openai-old`) on 2027-01-06, and `gpt-4o-transcribe-diarize` and `whisper-1` on 2027-02-26. This workflow needs none of them.
+- **Disclosure:** the voices are AI-generated, and the files say so in their metadata. OpenAI requires that listeners are told, so say it where you publish. Make sure you have the rights to the film and the consent of the people in it.
+
+The specifications are in [`docs/specs/`](docs/specs/README.md). For a quick live preview in a browser see [`webrtc_preview/`](webrtc_preview/README.md).
+
+### Other scripts
 
 | Script | What it does |
 |---|---|
 | `realtime_dub_mp4.py` | Dubs an MP4 into other languages using OpenAI Realtime Translation. This is translation, not voice cloning. |
-| `transcribe_ru_diarized_srt_openai.py` | Video/audio → diarized SRT using OpenAI transcription. |
-| `tretyakov_translate_tts_kdenlive.py` | SRT → translated SRT → per-cue TTS → Kdenlive-ready dub assets. |
+| `transcribe_ru_diarized_srt_openai.py` | Video/audio → diarized SRT using OpenAI transcription, timed by local Whisper. Its OpenAI model closes on 2027-02-26. |
+| `tretyakov_translate_tts_kdenlive.py` | Older pipeline: SRT → translated SRT → per-cue TTS → Kdenlive-ready dub assets. Replaced by `dub_video.py`. Its voices close on 2027-01-06. |
 | `build_exact_dub_mp3_from_manifest.py` | Assembles one timeline-exact dub MP3 from a TTS manifest. |
 
 Examples:
