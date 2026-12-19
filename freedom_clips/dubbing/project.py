@@ -72,6 +72,8 @@ class DubProject:
     def part(self) -> Path:
         """The video to dub: the source itself, or a frame-accurate cut made once."""
         if self.whole:
+            if self.load("part.json", {}) is None:
+                self.save("part.json", {}, {"offset": 0.0, "duration": self.duration})
             return self.video
         path = self.folder / "part.mp4"
         if self.part_is_ready():
@@ -104,6 +106,20 @@ class DubProject:
             return None
         stored = json.loads(path.read_text(encoding="utf-8"))
         return stored["data"] if stored["key"] == self._key(inputs) else None
+
+
+    def read(self, name: str) -> Any:
+        """The current result of an earlier stage, whatever settings it was made with."""
+        path = self.folder / name
+        if self.load("part.json", {}) is None or not path.exists():
+            raise RuntimeError(f"{name} is missing or out of date for this video. Run the prepare stage first.")
+        return json.loads(path.read_text(encoding="utf-8"))["data"]
+
+    def update(self, name: str, data: Any) -> None:
+        """Change a saved result without changing what it was made from."""
+        path = self.folder / name
+        stored = json.loads(path.read_text(encoding="utf-8"))
+        _write_text(path, json.dumps({**stored, "data": data}, ensure_ascii=False, indent=2) + "\n")
 
 
 class Progress:
