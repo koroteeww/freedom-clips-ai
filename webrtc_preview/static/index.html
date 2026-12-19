@@ -1,0 +1,404 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>OpenAI Realtime Translation — WebRTC MP4 Test</title>
+  <style>
+    :root { font-family: Inter, system-ui, sans-serif; color-scheme: light dark; }
+    body { max-width: 900px; margin: 32px auto; padding: 0 18px 48px; }
+    h1 { margin-bottom: 8px; }
+    .muted { opacity: .72; }
+    .panel { border: 1px solid #7776; border-radius: 14px; padding: 18px; margin: 18px 0; }
+    .row { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; }
+    label { display: grid; gap: 6px; }
+    input, select, button { font: inherit; padding: 9px 11px; }
+    button { cursor: pointer; }
+    button:disabled { cursor: not-allowed; opacity: .55; }
+    video { width: 100%; max-height: 480px; background: #000; margin-top: 14px; }
+    progress { width: 100%; height: 18px; }
+    pre { white-space: pre-wrap; overflow-wrap: anywhere; min-height: 80px; }
+    .ok { color: #2a9d52; }
+    .error { color: #e34b4b; }
+  </style>
+</head>
+<body>
+  <h1>gpt-realtime-translate via WebRTC</h1>
+  <p class="muted">Choose a local MP4. The browser decodes it in real time, sends only its audio over WebRTC, records the translated remote track, and asks the local Python server to mux the result.</p>
+
+  <section class="panel">
+    <div class="row">
+      <label>Source MP4
+        <input id="file" type="file" accept="video/mp4,video/*">
+      </label>
+      <label>Target language
+        <select id="language">
+          <option value="en">English</option>
+          <option value="es">Spanish</option>
+          <option value="de">German</option>
+          <option value="hi">Hindi</option>
+        </select>
+      </label>
+      <label>Manual sync adjustment, ms
+        <input id="manualAdjust" type="number" value="0" step="100" title="Positive advances translated audio; negative delays it">
+      </label>
+      <button id="start" disabled>Translate and save MP4</button>
+    </div>
+    <div id="videoHost"></div>
+  </section>
+
+  <section class="panel">
+    <strong id="status">Select a video.</strong>
+    <progress id="progress" value="0" max="1"></progress>
+    <p id="timing" class="muted"></p>
+  </section>
+
+  <section class="panel">
+    <h3>Translated transcript</h3>
+    <pre id="translatedTranscript"></pre>
+    <h3>Source transcript</h3>
+    <pre id="sourceTranscript"></pre>
+  </section>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const fileInput = $("file");
+const startButton = $("start");
+const languageSelect = $("language");
+const manualAdjustInput = $("manualAdjust");
+const statusElement = $("status");
+const timingElement = $("timing");
+const progressElement = $("progress");
+const translatedTranscriptElement = $("translatedTranscript");
+const sourceTranscriptElement = $("sourceTranscript");
+const videoHost = $("videoHost");
+
+let selectedFile = null;
+let video = null;
+
+function setStatus(text, kind = "") {
+  statusElement.textContent = text;
+  statusElement.className = kind;
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function waitForEvent(target, eventName, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => {
+      cleanup();
+      reject(new Error(`Timed out waiting for ${eventName}`));
+    }, timeoutMs);
+    const onEvent = (event) => {
+      cleanup();
+      resolve(event);
+    };
+    const cleanup = () => {
+      clearTimeout(timeout);
+      target.removeEventListener(eventName, onEvent);
+    };
+    target.addEventListener(eventName, onEvent, { once: true });
+  });
+}
+
+function recorderMimeType() {
+  const candidates = [
+    "audio/webm;codecs=opus",
+    "audio/webm",
+  ];
+  return candidates.find((value) => MediaRecorder.isTypeSupported(value)) || "";
+}
+
+function createVideo(file) {
+  if (video?.src) URL.revokeObjectURL(video.src);
+  videoHost.replaceChildren();
+  video = document.createElement("video");
+  video.controls = true;
+  video.playsInline = true;
+  video.preload = "auto";
+  video.src = URL.createObjectURL(file);
+  videoHost.appendChild(video);
+  return video;
+}
+
+fileInput.addEventListener("change", async () => {
+  selectedFile = fileInput.files?.[0] || null;
+  startButton.disabled = !selectedFile;
+  progressElement.value = 0;
+  timingElement.textContent = "";
+  translatedTranscriptElement.textContent = "";
+  sourceTranscriptElement.textContent = "";
+
+  if (!selectedFile) {
+    setStatus("Select a video.");
+    return;
+  }
+
+  const element = createVideo(selectedFile);
+  if (element.readyState < 1) await waitForEvent(element, "loadedmetadata", 20000);
+  setStatus(`Ready: ${selectedFile.name} (${element.duration.toFixed(1)} seconds)`);
+});
+
+async function createClientSecret(targetLanguage) {
+  const response = await fetch("/api/session", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ targetLanguage }),
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || JSON.stringify(data));
+  return data.client_secret;
+}
+
+async function waitForPeerConnected(pc, timeoutMs = 30000) {
+  if (pc.connectionState === "connected") return;
+  await new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => {
+      cleanup();
+      reject(new Error(`WebRTC connection timed out; state=${pc.connectionState}`));
+    }, timeoutMs);
+    const onState = () => {
+      if (pc.connectionState === "connected") {
+        cleanup();
+        resolve();
+      } else if (["failed", "closed"].includes(pc.connectionState)) {
+        cleanup();
+        reject(new Error(`WebRTC connection ${pc.connectionState}`));
+      }
+    };
+    const cleanup = () => {
+      clearTimeout(timeout);
+      pc.removeEventListener("connectionstatechange", onState);
+    };
+    pc.addEventListener("connectionstatechange", onState);
+  });
+}
+
+async function startTranslation() {
+  if (!selectedFile || !video) return;
+  startButton.disabled = true;
+  fileInput.disabled = true;
+  languageSelect.disabled = true;
+  translatedTranscriptElement.textContent = "";
+  sourceTranscriptElement.textContent = "";
+  timingElement.textContent = "";
+  progressElement.value = 0;
+
+  let pc = null;
+  let audioContext = null;
+  let recorder = null;
+  let progressTimer = null;
+
+  try {
+    setStatus("Creating short-lived translation session…");
+    const targetLanguage = languageSelect.value;
+    const clientSecret = await createClientSecret(targetLanguage);
+
+    // A media-element source lets us send the MP4's decoded audio without
+    // playing the original sound through the speakers.
+    audioContext = new AudioContext();
+    await audioContext.resume();
+    const sourceNode = audioContext.createMediaElementSource(video);
+    const inputDestination = audioContext.createMediaStreamDestination();
+    sourceNode.connect(inputDestination);
+    const inputTrack = inputDestination.stream.getAudioTracks()[0];
+
+    // Record a continuously running output track. The zero-valued constant
+    // source makes the recorder retain silence before, between, and after
+    // translated speech instead of collapsing the timeline.
+    const outputDestination = audioContext.createMediaStreamDestination();
+    const silence = audioContext.createConstantSource();
+    silence.offset.value = 0;
+    silence.connect(outputDestination);
+    silence.start();
+
+    const recordedChunks = [];
+    const mimeType = recorderMimeType();
+    recorder = new MediaRecorder(
+      outputDestination.stream,
+      mimeType ? { mimeType, audioBitsPerSecond: 192000 } : undefined,
+    );
+    recorder.addEventListener("dataavailable", (event) => {
+      if (event.data?.size) recordedChunks.push(event.data);
+    });
+
+    const recorderStopped = new Promise((resolve) => {
+      recorder.addEventListener("stop", resolve, { once: true });
+    });
+
+    pc = new RTCPeerConnection();
+    pc.addTrack(inputTrack, inputDestination.stream);
+    const events = pc.createDataChannel("oai-events");
+
+    let sourceStartAt = 0;
+    let firstAudibleOutputAt = null;
+    const delaySamples = [];
+    let analyserTimer = null;
+
+    pc.addEventListener("track", (event) => {
+      const remoteStream = event.streams[0] || new MediaStream([event.track]);
+      const remoteSource = audioContext.createMediaStreamSource(remoteStream);
+      remoteSource.connect(outputDestination);
+
+      // Detect the first actual translated sound for diagnostics.
+      const analyser = audioContext.createAnalyser();
+      analyser.fftSize = 2048;
+      remoteSource.connect(analyser);
+      const samples = new Float32Array(analyser.fftSize);
+      const inspect = () => {
+        analyser.getFloatTimeDomainData(samples);
+        let squareSum = 0;
+        for (const sample of samples) squareSum += sample * sample;
+        const rms = Math.sqrt(squareSum / samples.length);
+        if (firstAudibleOutputAt === null && rms > 0.003 && sourceStartAt) {
+          firstAudibleOutputAt = performance.now() - sourceStartAt;
+        }
+        if (pc && pc.connectionState !== "closed") {
+          analyserTimer = requestAnimationFrame(inspect);
+        }
+      };
+      inspect();
+    });
+
+    events.addEventListener("message", ({ data }) => {
+      const event = JSON.parse(data);
+      if (event.type === "session.output_transcript.delta") {
+        translatedTranscriptElement.textContent += event.delta || "";
+        if (sourceStartAt && Number.isFinite(event.elapsed_ms)) {
+          const wallElapsed = performance.now() - sourceStartAt;
+          delaySamples.push(wallElapsed - event.elapsed_ms);
+        }
+      } else if (event.type === "session.input_transcript.delta") {
+        sourceTranscriptElement.textContent += event.delta || "";
+      } else if (event.type === "error") {
+        const message = event.error?.message || JSON.stringify(event.error || event);
+        setStatus(`OpenAI event error: ${message}`, "error");
+      }
+    });
+
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    setStatus("Negotiating WebRTC connection…");
+
+    const sdpResponse = await fetch(
+      "https://api.openai.com/v1/realtime/translations/calls",
+      {
+        method: "POST",
+        headers: {
+          "Authorization": `Bearer ${clientSecret}`,
+          "Content-Type": "application/sdp",
+        },
+        body: offer.sdp,
+      },
+    );
+    const answerSdp = await sdpResponse.text();
+    if (!sdpResponse.ok) throw new Error(`SDP request failed: ${answerSdp}`);
+    await pc.setRemoteDescription({ type: "answer", sdp: answerSdp });
+    await waitForPeerConnected(pc);
+
+    setStatus("Connected. Translating in real time…", "ok");
+    video.currentTime = 0;
+    recorder.start(500);
+    sourceStartAt = performance.now();
+    await video.play();
+
+    progressTimer = setInterval(() => {
+      if (Number.isFinite(video.duration) && video.duration > 0) {
+        progressElement.value = Math.min(1, video.currentTime / video.duration);
+      }
+    }, 200);
+
+    await waitForEvent(video, "ended", Math.ceil((video.duration + 30) * 1000));
+    clearInterval(progressTimer);
+    progressTimer = null;
+    progressElement.value = 1;
+
+    // Close input, then retain a small tail for the last translated phrase.
+    inputTrack.stop();
+    setStatus("Capturing the final translated phrase…");
+    await sleep(4000);
+    recorder.stop();
+    await recorderStopped;
+
+    if (analyserTimer !== null) cancelAnimationFrame(analyserTimer);
+
+    const sortedDelays = delaySamples
+      .filter((value) => Number.isFinite(value) && value >= 0 && value < 10000)
+      .sort((a, b) => a - b);
+    let automaticAdvanceMs = 0;
+    if (sortedDelays.length) {
+      automaticAdvanceMs = sortedDelays[Math.floor(sortedDelays.length / 2)];
+    } else if (firstAudibleOutputAt !== null) {
+      // This fallback cannot know the source speech timestamp, so keep it only
+      // as a diagnostic and do not shift automatically.
+      automaticAdvanceMs = 0;
+    }
+    automaticAdvanceMs = Math.max(0, Math.min(5000, automaticAdvanceMs));
+
+    timingElement.textContent =
+      `Estimated WebRTC/model transport latency: ${automaticAdvanceMs.toFixed(0)} ms` +
+      (firstAudibleOutputAt === null ? "" : `; first audible output at ${firstAudibleOutputAt.toFixed(0)} ms`);
+
+    const translatedBlob = new Blob(recordedChunks, {
+      type: recorder.mimeType || "audio/webm",
+    });
+    if (!translatedBlob.size) throw new Error("Browser recorded no translated audio");
+
+    setStatus("Muxing translated audio with the original MP4…");
+    const form = new FormData();
+    form.append("source", selectedFile, selectedFile.name);
+    form.append("translated", translatedBlob, "translated.webm");
+    form.append("language", targetLanguage);
+    form.append("autoAdvanceMs", String(automaticAdvanceMs));
+    form.append("manualAdjustMs", manualAdjustInput.value || "0");
+    form.append("transcript", translatedTranscriptElement.textContent);
+    form.append("sourceTranscript", sourceTranscriptElement.textContent);
+
+    const muxResponse = await fetch("/api/mux", { method: "POST", body: form });
+    if (!muxResponse.ok) {
+      let errorText;
+      try {
+        const errorData = await muxResponse.json();
+        errorText = errorData.error || JSON.stringify(errorData);
+      } catch {
+        errorText = await muxResponse.text();
+      }
+      throw new Error(`Muxing failed: ${errorText}`);
+    }
+
+    const outputBlob = await muxResponse.blob();
+    const disposition = muxResponse.headers.get("Content-Disposition") || "";
+    const match = disposition.match(/filename\*?=(?:UTF-8''|\")?([^\";]+)/i);
+    const fallbackName = `${selectedFile.name.replace(/\.mp4$/i, "")}__gpt-realtime-translate__${targetLanguage}.mp4`;
+    const outputName = match ? decodeURIComponent(match[1].replace(/\"/g, "")) : fallbackName;
+    const downloadUrl = URL.createObjectURL(outputBlob);
+    const link = document.createElement("a");
+    link.href = downloadUrl;
+    link.download = outputName;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(downloadUrl), 30000);
+
+    setStatus(`Finished. Saved ${outputName}`, "ok");
+  } catch (error) {
+    console.error(error);
+    setStatus(error?.message || String(error), "error");
+  } finally {
+    if (progressTimer) clearInterval(progressTimer);
+    try { if (recorder?.state === "recording") recorder.stop(); } catch {}
+    try { pc?.close(); } catch {}
+    try { await audioContext?.close(); } catch {}
+    try { video?.pause(); } catch {}
+    startButton.disabled = !selectedFile;
+    fileInput.disabled = false;
+    languageSelect.disabled = false;
+  }
+}
+
+startButton.addEventListener("click", startTranslation);
+</script>
+</body>
+</html>
