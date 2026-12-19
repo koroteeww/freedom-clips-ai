@@ -1,23 +1,9 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 import time
 from typing import Any
-
-DEFAULT_MODEL = os.environ.get("OPENAI_MODEL", "gpt-5.6-luna")
-
-
-def get_openai_client() -> Any:
-    api_key = os.environ.get("OPENAI_API_KEY")
-    if not api_key:
-        raise RuntimeError("OPENAI_API_KEY environment variable is not set")
-    try:
-        from openai import OpenAI
-    except ImportError as exc:
-        raise RuntimeError("OpenAI SDK is not installed. Run: pip install -r requirements.txt") from exc
-    return OpenAI(api_key=api_key)
 
 
 def _status_code(exc: Exception) -> int | None:

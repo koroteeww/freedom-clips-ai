@@ -7,13 +7,12 @@ Example:
 from __future__ import annotations
 
 import argparse
-import os
 import sys
 from pathlib import Path
 
 from ai_opusclip import main as run_ai_opusclip
+from freedom_clips.config import get_client, load_dotenv
 from freedom_clips.ffmpeg import require_ffmpeg, run as run_ffmpeg
-from freedom_clips.llm import get_openai_client
 from freedom_clips.srt import assess_srt_quality, parse_srt
 
 
@@ -45,21 +44,6 @@ def _parse_args(argv: list[str] | None = None) -> None:
     BURN_SUBTITLES = not args.no_burn_subtitles
 
 
-def _load_dotenv(path: Path = Path(".env")) -> None:
-    """Load simple KEY=VALUE lines from .env without adding a dependency."""
-    if not path.exists():
-        return
-    for raw_line in path.read_text(encoding="utf-8").splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        key = key.strip()
-        value = value.strip().strip('"').strip("'")
-        if key and key not in os.environ:
-            os.environ[key] = value
-
-
 def _validate_config() -> None:
     if not (2 <= len(LANGUAGE) <= 3 and LANGUAGE.isalpha()):
         raise ValueError(f"--language must be an ISO-639-1 code such as en, ru or hi, got {LANGUAGE!r}")
@@ -88,7 +72,7 @@ def _extract_audio(video_path: Path, audio_path: Path) -> None:
 
 def _transcribe_to_srt(audio_path: Path, srt_path: Path) -> None:
     print(f"Transcribing with OpenAI Whisper ({WHISPER_MODEL}, language={LANGUAGE})...", flush=True)
-    client = get_openai_client()
+    client = get_client()
     with audio_path.open("rb") as audio_file:
         transcript = client.audio.transcriptions.create(
             model=WHISPER_MODEL,
@@ -190,7 +174,7 @@ def burn_subtitles_for_rendered_clips(rendered_list_path: Path) -> None:
 
 def main(argv: list[str] | None = None) -> None:
     _parse_args(argv)
-    _load_dotenv()
+    load_dotenv()
     _validate_config()
     srt_path = ensure_srt()
 

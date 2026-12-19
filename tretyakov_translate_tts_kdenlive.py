@@ -58,6 +58,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from openai import OpenAI
 
+from freedom_clips.config import load_dotenv
+
 
 # ----------------------------------------------------------------------
 # EDITABLE GLOSSARY
@@ -744,6 +746,7 @@ def build_simple_kdenlive_project(
 
 
 def main() -> None:
+    load_dotenv()
     parser = argparse.ArgumentParser()
     parser.add_argument("--srt", required=True, type=Path, help="Russian diarized SRT")
     parser.add_argument("--video", type=Path, default=None, help="Original video for Kdenlive timeline")

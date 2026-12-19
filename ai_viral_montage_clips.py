@@ -7,7 +7,8 @@ from pathlib import Path
 from typing import Any
 
 from freedom_clips.ffmpeg import media_duration, render_montage_clip, require_ffmpeg
-from freedom_clips.llm import DEFAULT_MODEL, call_structured_json, get_openai_client
+from freedom_clips.config import default_model, get_client, load_dotenv
+from freedom_clips.llm import call_structured_json
 from freedom_clips.plan_cache import PlanCache, make_plan_cache_key
 from freedom_clips.prompts.montage import (
     PROMPT_VERSION,
@@ -40,7 +41,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--srt", required=True, type=Path)
     parser.add_argument("--out", "--outdir", dest="out", type=Path, default=Path("montage_out"))
     parser.add_argument("--n-clips", "--n_clips", dest="n_clips", type=int, default=3)
-    parser.add_argument("--model", default=DEFAULT_MODEL)
+    parser.add_argument("--model", default=default_model())
     parser.add_argument("--min-unit-sec", type=float, default=2.0)
     parser.add_argument("--max-unit-sec", type=float, default=12.5)
     parser.add_argument("--min-clip-sec", type=float, default=15.0)
@@ -67,6 +68,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main() -> None:
+    load_dotenv()
     args = build_parser().parse_args()
     if args.n_clips < 1:
         raise ValueError("--n-clips must be >= 1")
@@ -127,7 +129,7 @@ def main() -> None:
             raw_plan = cache.load(cache_key)  # type: ignore[assignment]
             cache_hit = raw_plan is not None
         if raw_plan is None:
-            client = get_openai_client()
+            client = get_client()
             raw_plan = call_structured_json(
                 client=client,
                 model=args.model,

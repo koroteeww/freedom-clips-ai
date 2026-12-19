@@ -9,6 +9,8 @@ from pathlib import Path
 
 import websocket
 
+from freedom_clips.config import load_dotenv
+
 
 REALTIME_TRANSLATION_URL = (
     "wss://api.openai.com/v1/realtime/translations"
@@ -248,6 +250,7 @@ def process_language(
 
 
 def main():
+    load_dotenv()
     parser = argparse.ArgumentParser(description="Dub MP4 video into target languages using OpenAI Realtime Translation + ffmpeg.")
     parser.add_argument("input_mp4", help="Input MP4 video")
     parser.add_argument(

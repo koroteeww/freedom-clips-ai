@@ -42,6 +42,8 @@ from typing import Any, Dict, List, Optional
 
 from openai import OpenAI
 
+from freedom_clips.config import load_dotenv
+
 
 MAX_UPLOAD_MB_DEFAULT = 24.0
 DEFAULT_CHUNK_SECONDS = 20 * 60
@@ -370,6 +372,7 @@ def write_txt(segments: List[Segment], out_path: Path) -> None:
 
 
 def main() -> None:
+    load_dotenv()
     parser = argparse.ArgumentParser()
     parser.add_argument("--input", required=True, type=Path, help="Input MP4/MOV/MKV/audio file")
     parser.add_argument("--outdir", required=True, type=Path)

@@ -8,7 +8,8 @@ from pathlib import Path
 from typing import Any
 
 from freedom_clips.ffmpeg import media_duration, render_contiguous_clip, require_ffmpeg
-from freedom_clips.llm import DEFAULT_MODEL, call_structured_json, get_openai_client
+from freedom_clips.config import default_model, get_client, load_dotenv
+from freedom_clips.llm import call_structured_json
 from freedom_clips.plan_cache import PlanCache, make_plan_cache_key
 from freedom_clips.prompts.opusclip import PROMPT_VERSION, build_instructions, get_clip_schema
 from freedom_clips.srt import build_timecoded_transcript, parse_srt, write_clip_srt
@@ -44,7 +45,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--srt", required=True, type=Path, help="Primary transcript/subtitle SRT")
     parser.add_argument("--secondary-srt", type=Path, help="Optional second-language/context SRT")
     parser.add_argument("--out", type=Path, default=Path("clips_out"))
-    parser.add_argument("--model", default=DEFAULT_MODEL)
+    parser.add_argument("--model", default=default_model())
     parser.add_argument("--min-clips", type=int, default=5)
     parser.add_argument("--max-clips", type=int, default=12)
     parser.add_argument("--min-sec", type=int, default=30)
@@ -73,6 +74,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main() -> None:
+    load_dotenv()
     args = build_parser().parse_args()
     if args.min_clips < 1 or args.max_clips < args.min_clips:
         raise ValueError("Require 1 <= --min-clips <= --max-clips")
@@ -142,7 +144,7 @@ def main() -> None:
             raw_plan = cache.load(cache_key)  # type: ignore[assignment]
             cache_hit = raw_plan is not None
         if raw_plan is None:
-            client = get_openai_client()
+            client = get_client()
             raw_plan = call_structured_json(
                 client=client,
                 model=args.model,
