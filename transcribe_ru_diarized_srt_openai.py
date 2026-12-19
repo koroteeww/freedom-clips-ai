@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""
+r"""
 transcribe_ru_diarized_srt_openai.py
 
 MP4/MOV/MKV/audio -> Russian diarized SRT using OpenAI gpt-4o-transcribe-diarize.
@@ -43,6 +43,15 @@ from typing import Any, Dict, List, Optional
 from openai import OpenAI
 
 from freedom_clips.config import load_dotenv
+from freedom_clips.dubbing.transcript import (
+    Word,
+    build_lines,
+    extract_speech,
+    hear,
+    is_subtitle_credit,
+    match_times,
+    read_wav,
+)
 
 
 MAX_UPLOAD_MB_DEFAULT = 24.0
@@ -111,33 +120,6 @@ def clean_text(text: str) -> str:
     text = text.replace("\ufeff", " ")
     text = re.sub(r"\s+", " ", text).strip()
     return text
-
-
-HALLUCINATION_PATTERNS = [
-    r"редактор\s+субтитров",
-    r"субтитр[ыо]?\s+(сделал|сделала|создал|создала)",
-    r"корректор\s+субтитров",
-    r"перевод\s+субтитров",
-    r"расшифровка\s+.+",
-    r"продолжение\s+следует",
-    r"спасибо\s+за\s+просмотр",
-    r"подписывайтесь\s+на\s+канал",
-]
-
-
-def looks_like_hallucination(text: str) -> bool:
-    t = clean_text(text).lower()
-    if not t:
-        return True
-
-    for pat in HALLUCINATION_PATTERNS:
-        if re.search(pat, t, flags=re.I):
-            return True
-
-    if len(t) < 45 and any(x in t for x in ["субтитр", "редактор", "корректор", "тайминг"]):
-        return True
-
-    return False
 
 
 def extract_audio_mp3(input_video: Path, out_mp3: Path, bitrate: str = "32k") -> None:
@@ -246,13 +228,13 @@ def call_openai_diarize(
     raise RuntimeError(f"OpenAI transcription failed after {retries} retries: {last_error}")
 
 
-def parse_segments(raw: Dict[str, Any], chunk_index: int, offset: float, remove_hallucinations: bool) -> List[Segment]:
+def parse_segments(raw: Dict[str, Any], chunk_index: int, offset: float, remove_credits: bool) -> List[Segment]:
     result: List[Segment] = []
     raw_segments = raw.get("segments") or []
 
     if not raw_segments and raw.get("text"):
         text = clean_text(str(raw["text"]))
-        if not (remove_hallucinations and looks_like_hallucination(text)):
+        if not (remove_credits and is_subtitle_credit(text)):
             result.append(Segment(start=offset, end=offset + 1.0, speaker="SPEAKER_00", text=text, chunk_index=chunk_index))
         return result
 
@@ -261,8 +243,8 @@ def parse_segments(raw: Dict[str, Any], chunk_index: int, offset: float, remove_
             s = response_to_dict(s)
 
         text = clean_text(str(s.get("text", "")))
-        if remove_hallucinations and looks_like_hallucination(text):
-            log(f"[FILTER] Removed hallucinated line: {text}")
+        if remove_credits and is_subtitle_credit(text):
+            log(f"[FILTER] Removed subtitle credit: {text}")
             continue
 
         try:
@@ -288,76 +270,16 @@ def parse_segments(raw: Dict[str, Any], chunk_index: int, offset: float, remove_
     return result
 
 
-def split_long_segment_text(text: str, max_chars: int = 130) -> List[str]:
-    text = clean_text(text)
-    if len(text) <= max_chars:
-        return [text]
-
-    pieces = re.split(r"(?<=[.!?…])\s+", text)
-    lines: List[str] = []
-    cur = ""
-
-    for p in pieces:
-        if not p:
-            continue
-        if len(cur) + 1 + len(p) <= max_chars:
-            cur = (cur + " " + p).strip()
-        else:
-            if cur:
-                lines.append(cur)
-            cur = p
-
-    if cur:
-        lines.append(cur)
-
-    final: List[str] = []
-    for line in lines or [text]:
-        if len(line) <= max_chars:
-            final.append(line)
-            continue
-        words = line.split()
-        cur = ""
-        for w in words:
-            if len(cur) + 1 + len(w) <= max_chars:
-                cur = (cur + " " + w).strip()
-            else:
-                if cur:
-                    final.append(cur)
-                cur = w
-        if cur:
-            final.append(cur)
-
-    return final
-
-
-def write_srt(segments: List[Segment], out_path: Path, split_long: bool = True, include_speaker: bool = True) -> None:
-    lines: List[str] = []
-    idx = 1
-
-    for seg in segments:
-        if seg.end <= seg.start:
-            seg.end = seg.start + 1.0
-
-        chunks = split_long_segment_text(seg.text) if split_long else [seg.text]
-        total_chars = sum(max(1, len(c)) for c in chunks)
-
-        cur_start = seg.start
-        for i, chunk in enumerate(chunks):
-            frac = len(chunk) / total_chars
-            dur = max(0.7, (seg.end - seg.start) * frac)
-            cur_end = seg.end if i == len(chunks) - 1 else min(seg.end, cur_start + dur)
-
-            prefix = f"[{seg.speaker}] " if include_speaker else ""
-
-            lines.append(str(idx))
-            lines.append(f"{sec_to_srt_time(cur_start)} --> {sec_to_srt_time(cur_end)}")
-            lines.append(prefix + chunk)
-            lines.append("")
-
-            idx += 1
-            cur_start = cur_end
-
-    out_path.write_text("\n".join(lines).strip() + "\n", encoding="utf-8")
+def write_srt(segments: List[Segment], heard: List[Word], out_path: Path, include_speaker: bool = True) -> None:
+    """One subtitle per sentence, timed by the words that were heard."""
+    tokens = [(word, seg.speaker) for seg in segments for word in seg.text.split()]
+    end = max([seg.end for seg in segments] + [word.end for word in heard], default=0.0)
+    blocks = [
+        f"{line['id']}\n{sec_to_srt_time(line['start'])} --> {sec_to_srt_time(line['end'])}\n"
+        + (f"[{line['speaker']}] " if include_speaker else "") + line["text"] + "\n"
+        for line in build_lines(match_times(tokens, heard), end)
+    ]
+    out_path.write_text("\n".join(blocks), encoding="utf-8")
 
 
 def write_txt(segments: List[Segment], out_path: Path) -> None:
@@ -371,8 +293,7 @@ def write_txt(segments: List[Segment], out_path: Path) -> None:
     out_path.write_text("\n".join(lines).strip() + "\n", encoding="utf-8")
 
 
-def main() -> None:
-    load_dotenv()
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser()
     parser.add_argument("--input", required=True, type=Path, help="Input MP4/MOV/MKV/audio file")
     parser.add_argument("--outdir", required=True, type=Path)
@@ -381,10 +302,17 @@ def main() -> None:
     parser.add_argument("--max_upload_mb", type=float, default=MAX_UPLOAD_MB_DEFAULT)
     parser.add_argument("--chunk_seconds", type=int, default=DEFAULT_CHUNK_SECONDS)
     parser.add_argument("--force_chunks", action="store_true", help="Always split audio into chunks")
-    parser.add_argument("--keep_hallucination_filter", action="store_true", help="Disable removal of common subtitle-credit hallucinations")
+    parser.add_argument("--keep_subtitle_credits", "--keep_hallucination_filter", action="store_true",
+                        help="Keep phrases such as 'Субтитры сделал ...' that the model invents in silence")
+    parser.add_argument("--whisper_model", default="small", help="Local Whisper model that measures word times")
     parser.add_argument("--no_speaker_prefix", action="store_true", help="Do not write [SPEAKER_X] before SRT text")
     parser.add_argument("--known_speaker", action="append", default=[], help="Optional: Name=path_to_2_10_sec_reference.wav. Can repeat up to 4 times.")
-    args = parser.parse_args()
+    return parser
+
+
+def main() -> None:
+    load_dotenv()
+    args = build_parser().parse_args()
 
     if not os.getenv("OPENAI_API_KEY"):
         raise RuntimeError("OPENAI_API_KEY is not set")
@@ -431,7 +359,7 @@ def main() -> None:
             known_speaker_reference_paths=known_paths or None,
         )
         raw_outputs.append(raw)
-        all_segments.extend(parse_segments(raw, 0, 0.0, remove_hallucinations=not args.keep_hallucination_filter))
+        all_segments.extend(parse_segments(raw, 0, 0.0, remove_credits=not args.keep_subtitle_credits))
     else:
         log("[2/5] Audio too large or --force_chunks enabled. Splitting into chunks.")
         chunks_dir = work / "chunks"
@@ -447,7 +375,7 @@ def main() -> None:
                 known_speaker_reference_paths=known_paths or None,
             )
             raw_outputs.append(raw)
-            all_segments.extend(parse_segments(raw, i, offset, remove_hallucinations=not args.keep_hallucination_filter))
+            all_segments.extend(parse_segments(raw, i, offset, remove_credits=not args.keep_subtitle_credits))
             offset += chunk_dur
 
     all_segments.sort(key=lambda s: (s.start, s.end))
@@ -462,7 +390,12 @@ def main() -> None:
     json_path.write_text(json.dumps([asdict(s) for s in all_segments], ensure_ascii=False, indent=2), encoding="utf-8")
 
     log("[4/5] Writing SRT/TXT...")
-    write_srt(all_segments, srt_path, include_speaker=not args.no_speaker_prefix)
+    wav = extract_speech(args.input, work / f"{stem}.wav", 0.0, duration)
+    log(f"[TIMES] Measuring word times with local Whisper ({args.whisper_model})...")
+    heard = hear(
+        read_wav(wav), args.language, args.whisper_model, lambda t: log(f"[TIMES] heard {t:.0f} of {duration:.0f} s")
+    )
+    write_srt(all_segments, heard, srt_path, include_speaker=not args.no_speaker_prefix)
     write_txt(all_segments, txt_path)
 
     speakers = sorted(set(s.speaker for s in all_segments))
