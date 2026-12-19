@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added `dub_video.py prepare`, the first stage of the multilingual dub workflow described in `docs/specs/`. It cuts a frame-accurate part of a video into a resumable run folder under `dub_runs/`.
+- Keys and the model name are read the same way by every script, from the environment or `.env`. `OPENAI_MODEL` in `.env` was ignored before. A test stops API keys from being committed.
 - Added `dub_align_video.py` and `freedom_clips/dub_align.py`: the dub drives the video timeline. Pauses are used first, then the dub is sped up and/or the video slowed within limits. Each video slice is measured after rendering and the audio cut to match, so A/V stays sample-accurate. The background audio is time-warped too, and the subtitles are re-timed. A line that can't fit at the limits may start the next line up to `--max-line-delay` later rather than being trimmed. Manifests still work after the project folder has moved.
 - Merged the 0.2.0 package refactor into the GitHub repository.
 - Removed `noimg.py` and `ai_montage_clips.py`; `ai_viral_montage_clips.py` replaces both (original footage only).

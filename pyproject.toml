@@ -42,9 +42,10 @@ preview = [
 freedom-opusclip = "ai_opusclip:main"
 freedom-montage = "ai_viral_montage_clips:main"
 freedom-dub-align = "dub_align_video:main"
+freedom-dub = "dub_video:main"
 
 [tool.setuptools]
-py-modules = ["ai_opusclip", "ai_viral_montage_clips", "dub_align_video"]
+py-modules = ["ai_opusclip", "ai_viral_montage_clips", "dub_align_video", "dub_video"]
 
 [tool.setuptools.packages.find]
 include = ["freedom_clips*"]
