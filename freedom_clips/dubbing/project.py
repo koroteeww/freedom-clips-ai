@@ -34,12 +34,13 @@ def _write_text(path: Path, text: str) -> None:
 
 
 class DubProject:
-    def __init__(self, video: Path, folder: Path, start: float, end: float, whole: bool):
+    def __init__(self, video: Path, folder: Path, start: float, end: float, whole: bool, source_length: float):
         self.video = video
         self.folder = folder
         self.offset = start
         self.duration = round(end - start, 3)
         self.whole = whole
+        self.source_length = source_length
         stat = video.stat()
         self._input = {"size": stat.st_size, "modified": stat.st_mtime_ns, "start": start, "end": end}
 
@@ -63,7 +64,7 @@ class DubProject:
         part = "whole" if whole else f"{start:g}-{end:g}"
         folder = root / f"{sanitize_filename(video.stem, 60)}_{part}"
         folder.mkdir(parents=True, exist_ok=True)
-        return cls(video, folder, start, end, whole)
+        return cls(video, folder, start, end, whole, length)
 
     def part_is_ready(self) -> bool:
         return self.whole or ((self.folder / "part.mp4").exists() and self.load("part.json", {}) is not None)
@@ -116,8 +117,17 @@ class Progress:
         self._started = time.monotonic()
 
     def step(self, message: str) -> None:
+        """Begin the next step."""
         self._done += 1
+        self.note(message)
+
+    def note(self, message: str) -> None:
+        """Report progress inside the current step."""
         line = f"[{self._stage} {self._done}/{self._total}] {time.monotonic() - self._started:6.1f}s {message}"
         print(line, flush=True)
         with self._log.open("a", encoding="utf-8") as file:
             file.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {line}\n")
+
+    def finish(self, message: str) -> None:
+        self._done = self._total
+        self.note(message)

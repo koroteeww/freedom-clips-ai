@@ -19,6 +19,11 @@ SPEECH_PRICES: dict[str, float] = {
     "gpt-4o-mini-tts": 0.02,
 }
 
+# USD per minute of sound, rounded up from a measured call: 190 s cost $0.0116 on 2026-12-19.
+TRANSCRIPTION_PRICES: dict[str, float] = {
+    "elevenlabs/scribe-v2": 0.004,
+}
+
 
 class SpendingLimitReached(RuntimeError):
     pass
@@ -39,6 +44,12 @@ def speech_cost(model: str, seconds: float) -> float:
     if model not in SPEECH_PRICES:
         raise KeyError(f"No price known for {model}. Add it to SPEECH_PRICES before using it.")
     return SPEECH_PRICES[model] * seconds / 60.0
+
+
+def transcription_cost(model: str, seconds: float) -> float:
+    if model not in TRANSCRIPTION_PRICES:
+        raise KeyError(f"No price known for {model}. Add it to TRANSCRIPTION_PRICES before using it.")
+    return TRANSCRIPTION_PRICES[model] * seconds / 60.0
 
 
 class CostLog:

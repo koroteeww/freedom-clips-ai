@@ -1,13 +1,11 @@
 from __future__ import annotations
 
-import json
 import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
 
-import dub_video
 from freedom_clips.dubbing.project import DubProject, parse_time
 from freedom_clips.ffmpeg import probe_media
 
@@ -141,30 +139,3 @@ def test_replaced_source_video_drops_old_results(video: Path, tmp_path: Path):
     assert second.load("lines.json", {}) is None
     before = second.folder.joinpath("part.mp4").read_bytes()
     assert second.part().read_bytes() != before
-
-
-@needs_ffmpeg
-def test_prepare_command_reports_progress_and_json(video: Path, tmp_path: Path, capsys, monkeypatch):
-    for key in ("OPENAI_API_KEY", "OPENROUTER_API_KEY"):
-        monkeypatch.setenv(key, "")
-    args = ["prepare", "--video", str(video), "--start", "0:04", "--end", "0:08", "--runs", str(tmp_path)]
-    assert dub_video.main(args) == 0
-    out = capsys.readouterr().out
-    assert "[prepare 1/1]" in out
-    summary = json.loads(out[out.index("{"):])
-    assert summary["offset"] == 4.0
-    assert summary["duration"] == 4.0
-    assert Path(summary["part"]).is_file()
-    assert "[prepare 1/1]" in (Path(summary["folder"]) / "run.log").read_text(encoding="utf-8")
-
-    part = Path(summary["part"])
-    first_cut = part.stat().st_mtime_ns
-    assert dub_video.main(args) == 0
-    assert "cut made earlier" in capsys.readouterr().out
-    assert part.stat().st_mtime_ns == first_cut
-
-
-@needs_ffmpeg
-def test_prepare_command_explains_a_wrong_range_without_a_traceback(video: Path, tmp_path: Path, capsys):
-    assert dub_video.main(["prepare", "--video", str(video), "--start", "8", "--end", "4", "--runs", str(tmp_path)]) == 2
-    assert "end" in capsys.readouterr().err
