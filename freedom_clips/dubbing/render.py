@@ -7,6 +7,7 @@ import shutil
 import wave
 from collections import defaultdict
 from collections.abc import Callable, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -19,11 +20,14 @@ from . import voices
 from .fit import FASTEST
 from .quality import loudness
 
-UNDER_SPEECH_DB = -16.0  # the film's sound while somebody speaks
+UNDER_SPEECH_DB = -16.0  # the film's sound while somebody speaks, when the original voice is kept
+VOICE_MARGIN_SEC = 0.3   # line times are measured, so the original voice is removed a little wider
+AUDIBLE_VOICE_DB = -45.0 # separated voice above this is heard; where nobody speaks it stays below -60
+LONGEST_STRAY_SEC = 5.0  # a longer voice that is not in the transcript is probably singing, which belongs to the film
 FADE_SEC = 0.3
 BRIDGE_SEC = 1.0         # a shorter pause between lines is not worth raising the film's sound for
 SPEECH_LEVEL_DB = -20.0  # every speaker is brought to this level before mixing
-CEILING = 0.79           # limiter, about -2 dBFS: leaves room for what AAC adds
+CEILING = 0.75           # limiter, -2.5 dBFS: leaves room for what AAC adds
 
 # Three-letter codes used in video files.
 _FILE_CODES = {
@@ -80,21 +84,55 @@ def quiet_times(
     return merged
 
 
-def _lower_film(film_wav: Path, out: Path, quiet: Sequence[tuple[float, float]]) -> None:
+def stray_voice(
+    film_wav: Path, music_wav: Path, quiet: Sequence[tuple[float, float]]
+) -> list[tuple[float, float]]:
+    """Short sounds of a voice outside ``quiet``: words and sighs that the transcript does not have."""
+    import numpy as np
+
+    loud: list[tuple[float, float]] = []
+    with wave.open(str(film_wav), "rb") as film, wave.open(str(music_wav), "rb") as music:
+        channels, step, position = film.getnchannels(), film.getframerate() // 20, 0  # 50 ms
+        while data := film.readframes(step * 600):
+            sound = np.frombuffer(data, "<i2").astype("float32")
+            under = np.frombuffer(music.readframes(step * 600), "<i2")
+            length = min(len(sound), len(under)) // (step * channels) * step * channels
+            voice = (sound[:length] - under[:length]).reshape(-1, step * channels)
+            level = np.sqrt((voice**2).mean(axis=1))
+            for index in np.flatnonzero(level > 32768 * 10 ** (AUDIBLE_VOICE_DB / 20)):
+                start = (position + int(index)) / 20
+                if not any(a <= start + 0.025 < b for a, b in quiet):
+                    loud.append((start, start + 0.05))
+            position += 600
+    return [(max(start - VOICE_MARGIN_SEC, 0.0), end + VOICE_MARGIN_SEC)
+            for start, end in quiet_times(loud, []) if end - start < LONGEST_STRAY_SEC]
+
+
+def _duck(film_wav: Path, out: Path, quiet: Sequence[tuple[float, float]], music_wav: Path | None) -> None:
+    """Under speech, change over to the music without voices, or lower the film if there is none."""
     import numpy as np
 
     times, levels = [0.0], [1.0]
     for start, end in quiet:
-        low = 10 ** (UNDER_SPEECH_DB / 20)
+        low = 0.0 if music_wav else 10 ** (UNDER_SPEECH_DB / 20)
         times += [max(start - FADE_SEC, 0.0), start, end, end + FADE_SEC]
         levels += [1.0, low, low, 1.0]
-    with wave.open(str(film_wav), "rb") as source, wave.open(str(out), "wb") as target:
+    with (
+        wave.open(str(film_wav), "rb") as source,
+        wave.open(str(music_wav), "rb") if music_wav else nullcontext() as music,
+        wave.open(str(out), "wb") as target,
+    ):
         target.setparams(source.getparams())
         rate, channels, position = source.getframerate(), source.getnchannels(), 0
         while data := source.readframes(rate * 30):  # in pieces, so a whole film fits in memory
             sound = np.frombuffer(data, "<i2").reshape(-1, channels)
             at = (position + np.arange(len(sound))) / rate
-            target.writeframes((sound * np.interp(at, times, levels)[:, None]).astype("<i2").tobytes())
+            film_level = np.interp(at, times, levels)[:, None]
+            mixed = sound * film_level
+            if music:
+                under = np.frombuffer(music.readframes(len(sound)), "<i2").reshape(-1, channels)
+                mixed[: len(under)] += under * (1 - film_level[: len(under)])
+            target.writeframes(np.clip(mixed, -32768, 32767).astype("<i2").tobytes())
             position += len(sound)
 
 
@@ -106,8 +144,13 @@ def render_dub(
     language: str,
     duration: float,
     note: Callable[[str], None],
+    music: Path | None = None,
 ) -> Dub:
-    """``out`` is the path of the results without an extension."""
+    """``out`` is the path of the results without an extension.
+
+    ``music`` is the film's sound without voices (48 kHz stereo WAV). With it the original
+    voice is gone; without it the original voice stays, quietly, under the dub.
+    """
     rows = json.loads(manifest.read_text(encoding="utf-8"))
     if [(row["index"], row["start"]) for row in rows] != [(x["id"], x["start"]) for x in lines if x["dub"]]:
         raise RuntimeError("The transcript changed after the lines were voiced. Run the voice stage again.")
@@ -129,13 +172,18 @@ def render_dub(
             slot.line = levelled[slot.line.index]
     speech, _, timeline = render_dub_track(plan, [segment.out_duration for segment in plan.segments], work)
 
-    note("lowering the film's sound under speech")
+    note("replacing the original voice with the music alone" if music else "lowering the film's sound under speech")
     film_wav, lowered = work / "film.wav", work / "film_lowered.wav"
     run(["ffmpeg", "-y", "-i", str(film), "-vn", "-map", "0:a:0", "-ar", str(SAMPLE_RATE), "-ac", "2", str(film_wav)])
-    _lower_film(film_wav, lowered, quiet_times(
-        [(line["start"], line["end"]) for line in lines if line["dub"]],
+    margin = VOICE_MARGIN_SEC if music else 0.0
+    quiet = quiet_times(
+        # Sentences cut by the edge of the part are not dubbed, but their original voice goes too.
+        [(line["start"] - margin, line["end"] + margin) for line in lines if line["dub"] or music],
         [(item["start"], item["end"]) for item in timeline],
-    ))
+    )
+    if music:
+        quiet = quiet_times(quiet, stray_voice(film_wav, music, quiet))
+    _duck(film_wav, lowered, quiet, music)
 
     note("mixing and setting the loudness")
     target = loudness(film).integrated

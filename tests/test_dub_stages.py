@@ -42,7 +42,7 @@ def video(tmp_path: Path) -> Path:
 @pytest.fixture(autouse=True)
 def world(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     """Voices say 12 letters a second; Whisper hears exactly what was said."""
-    state = SimpleNamespace(said=[], texts={2: "Er schrieb.", 3: LONG}, requests=0)
+    state = SimpleNamespace(said=[], texts={2: "Er schrieb.", 3: LONG}, requests=0, separated=0)
     by_sound: dict[bytes, str] = {}
 
     def create(**request):
@@ -60,6 +60,13 @@ def world(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         by_sound[voices.trim(pcm)[:2000]] = text
         return pcm
 
+    def without_voice(film, out, note):
+        state.separated += 1
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t", "8",
+                        str(out)], check=True)
+        return out
+
+    monkeypatch.setattr(dub_video.separate, "without_voice", without_voice)
     monkeypatch.setattr(dub_video, "get_client", lambda *_: SimpleNamespace(responses=SimpleNamespace(create=create)))
     monkeypatch.setattr(dub_video.voices, "speak", speak)
     monkeypatch.setattr(dub_video.speech_check, "listen_back",
@@ -133,6 +140,8 @@ def test_render_and_report_finish_the_dub(video: Path, capsys, world: SimpleName
     (dub,) = done(capsys, call(video, "render"))["dubs"]
     assert Path(dub["video"]).name == "film_de_gemini.mp4"
     assert SHORT in Path(dub["subtitles"]).read_text(encoding="utf-8")
+    done(capsys, call(video, "render"))
+    assert world.separated == 1  # the slow separation is done once for all dubs
     summary = done(capsys, run)
     assert summary["problems"] == {"de/gemini": []}
     page = Path(summary["review"]).read_text(encoding="utf-8")

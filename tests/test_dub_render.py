@@ -74,6 +74,36 @@ def test_film_is_lowered_while_either_voice_speaks_and_full_elsewhere(film: Path
     assert level(dub.video, 440, 16.0, 19.0) == pytest.approx(full, abs=1.0)
 
 
+def test_original_voice_is_gone_when_the_music_is_separated(film: Path, tmp_path: Path, monkeypatch):
+    """440 Hz stands for the film with its voice, 880 Hz for the music alone."""
+    monkeypatch.setattr(render, "LONGEST_STRAY_SEC", 0)  # the steady tone between lines is not a voice here
+    music = tmp_path / "music.wav"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"sine=880:d={LENGTH}:r=48000", "-ac", "2",
+                    str(music)], check=True)
+    edge = {"id": 0, "start": 0.0, "end": 1.5, "text": "cut", "speaker": "he", "dub": False, "review": []}
+    path = manifest(tmp_path, (2.6, 2.0))
+    dub = render.render_dub(film, path, [edge, *LINES], tmp_path / "out", "de", LENGTH, lambda m: None, music)
+    full, alone = level(dub.video, 440, 16.0, 19.0), level(dub.video, 880, 4.5, 6.4)
+    for start, end in ((0.1, 1.4), (3.8, 8.2), (12.0, 14.0)):  # the undubbed edge too, and a little around a line
+        assert level(dub.video, 440, start, end) < full - 35
+        assert level(dub.video, 880, start, end) == pytest.approx(alone, abs=1.5)
+    assert level(dub.video, 440, 9.2, 10.8) == pytest.approx(full, abs=1.0)  # between lines the film is untouched
+    assert level(dub.video, 880, 9.2, 10.8) < alone - 35
+
+
+def test_short_voice_missing_from_the_transcript_is_found_and_singing_is_kept(tmp_path: Path):
+    """A 0.5 s word at 3 s, a spoken line at 6-8 s, and 7 s of singing from 11 s."""
+    t = np.arange(48000 * 20) / 48000
+    voice = 0.3 * np.sin(2 * np.pi * 300 * t) * (((t >= 3) & (t < 3.5)) | ((t >= 6) & (t < 8)) | ((t >= 11) & (t < 18)))
+    music = 0.05 * np.sin(2 * np.pi * 900 * t)
+    for name, sound in (("film", voice + music), ("music", music)):
+        with wave.open(str(tmp_path / f"{name}.wav"), "wb") as file:
+            file.setparams((2, 2, 48000, 0, "NONE", ""))
+            file.writeframes((32767 * np.repeat(sound, 2)).astype("<i2").tobytes())
+    (found,) = render.stray_voice(tmp_path / "film.wav", tmp_path / "music.wav", [(5.7, 8.3)])
+    assert found == pytest.approx((2.7, 3.8), abs=0.06)
+
+
 def test_dub_is_in_place_and_speakers_are_equally_loud(film: Path, tmp_path: Path):
     dub = make(film, tmp_path)
     first, second = level(dub.video, 1500, 4.3, 6.3), level(dub.video, 2500, 12.3, 13.7)

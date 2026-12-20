@@ -31,7 +31,7 @@ from pathlib import Path
 from openai import OpenAIError
 
 from freedom_clips.config import get_client, load_dotenv
-from freedom_clips.dubbing import cast, fit, quality, render, speech_check, transcript, translate, voices
+from freedom_clips.dubbing import cast, fit, quality, render, separate, speech_check, transcript, translate, voices
 from freedom_clips.dubbing.costs import DEFAULT_LIMIT_USD, SPEECH_PRICES, CostLog
 from freedom_clips.dubbing.project import DEFAULT_ROOT, DubProject, Progress, parse_time, write_text
 from freedom_clips.ffmpeg import require_ffmpeg, run as run_ffmpeg
@@ -429,6 +429,20 @@ def _dub_files(project: DubProject, language: str, engine: str) -> render.Dub:
                       folder / "manifest.json")
 
 
+def _music(project: DubProject) -> Path:
+    """The part's sound without voices, separated once and shared by every dub."""
+    path, inputs = project.folder / "music.wav", {"model": separate.MODEL}
+    progress = Progress(project.folder, "music", total=1)
+    if path.exists() and project.load("music.json", inputs) is not None:
+        progress.step("using the music separated earlier")
+        return path
+    progress.step(f"separating voice and music with local {separate.MODEL}")
+    separate.without_voice(project.part(), path, progress.note)
+    project.save("music.json", inputs, {"file": path.name})
+    progress.finish("the original voice is removed")
+    return path
+
+
 def render_stage(args: argparse.Namespace) -> dict:
     name = translate.language_name(args.to)
     project, lines, _, _ = _open(args)
@@ -436,12 +450,13 @@ def render_stage(args: argparse.Namespace) -> dict:
     engines = args.engine or voiced
     if not engines or set(engines) - set(voiced):
         raise RuntimeError(f"No {name} lines voiced by {', '.join(engines) or 'any engine'}. Run the voice stage first.")
+    music = None if args.keep_voice else _music(project)
     results = []
     for engine in engines:
         progress = Progress(project.folder, f"render {args.to} {engine}", total=4)
         files = _dub_files(project, args.to, engine)
         dub = render.render_dub(project.part(), files.manifest, lines, files.video.with_suffix(""), args.to,
-                                project.duration, progress.step)
+                                project.duration, progress.step, music)
         progress.finish(f"ready: {dub.video.name}")
         results.append({"engine": engine, "video": str(dub.video.resolve()), "voice": str(dub.audio.resolve()),
                         "subtitles": str(dub.subtitles.resolve())})
@@ -528,6 +543,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     stage = stages.add_parser("render", parents=[run, to], help="Mix the voiced lines with the film's sound")
     stage.add_argument("--engine", action="append", choices=list(voices.ENGINES), help="Only this engine (default: all)")
+    stage.add_argument("--keep-voice", action="store_true",
+                       help="Keep the original voice quietly under the dub instead of removing it")
     stage.set_defaults(handler=render_stage)
 
     stages.add_parser("report", parents=[run], help="Measure every finished dub").set_defaults(handler=report)
