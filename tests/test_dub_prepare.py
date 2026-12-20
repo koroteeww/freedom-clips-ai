@@ -52,6 +52,7 @@ def fakes(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict:
 
     monkeypatch.setattr(dub_video.transcript, "hear", hear)
     monkeypatch.setattr(dub_video.cast, "ask_service", ask_service)
+    monkeypatch.setattr(dub_video.voice_match, "voice_prints", lambda *args: {})  # without prints the labels stay
     monkeypatch.setenv("OPENROUTER_API_KEY", "test")
     return calls
 

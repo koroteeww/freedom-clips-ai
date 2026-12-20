@@ -8,6 +8,12 @@ Tasks run in this order. Each ends in one commit with its tests.
 - T009. Pitch measurement and male/female decision per speaker
 - T010. Speaker labels through OpenRouter, mapped to lines
 - T011. Import of existing speaker labels with a time offset
+- T030. One name per person, by comparing voices
+
+## Tests for T030
+
+- One person under two labels becomes one speaker; two people under one label are told apart.
+- A very short line follows its label, and a voice unlike all others is marked.
 
 ## Tests for T006 to T008
 

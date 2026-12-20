@@ -6,9 +6,9 @@ The method follows [Spec-Driven Development](https://specdriven.ai/): a shared [
 | Spec | Part | Depends on | Requirements | Tasks |
 |---|---|---|---|---|
 | [001-keys-and-runs](001-keys-and-runs/specification.md) | Keys, Runs and Spending | none | R1, R15, R16, R17, R18, R19 | T001-T005 |
-| [002-transcript-and-cast](002-transcript-and-cast/specification.md) | Transcript and Cast | 001 | R2, R3, R4, R6 | T006-T011 |
+| [002-transcript-and-cast](002-transcript-and-cast/specification.md) | Transcript and Cast | 001 | R2, R3, R4, R6 | T006-T011, T030 |
 | [003-translation-and-voices](003-translation-and-voices/specification.md) | Translation and Voices | 001, 002 | R5, R7, R8, R9, R11 | T012-T018 |
-| [004-mix-and-report](004-mix-and-report/specification.md) | Mix, Render and Report | 002, 003 | R10, R12, R13, R14 | T019-T023 |
+| [004-mix-and-report](004-mix-and-report/specification.md) | Mix, Render and Report | 002, 003 | R10, R12, R13, R14 | T019-T023, T031 |
 | [005-webrtc-preview](005-webrtc-preview/specification.md) | WebRTC Preview | 001 | R20 | T024-T025 |
 | [006-three-language-proof](006-three-language-proof/specification.md) | Three-Language Proof | 002, 003, 004 | all | T026-T029 |
 
@@ -55,7 +55,7 @@ flowchart TB
   F -->|no, up to 2 times| T2[request shorter line]
   T2 --> S
   F -->|yes| R4{Ivan checks shortened and mismatched lines}
-  R4 --> M[render: place lines, lower film sound, set loudness]
+  R4 --> M[render: remove original voice, place lines, set loudness]
   F -->|still no| X[name the line and stop]
   M --> Q[report: timing, speed, loudness, wording, cost]
 ```
@@ -81,8 +81,6 @@ The manifest keeps the fields that `lines_from_manifest` already reads.
 
 ### Deferred
 
-- Matching speaker labels across chunks of a full-length film. OpenRouter advises splitting long recordings, and each chunk gets its own labels.
-- Separating the original speech from the music so that no Russian is heard under the dub.
 - Removing `tretyakov_translate_tts_kdenlive.py` once the new command is accepted.
 
 ### Considered and not built

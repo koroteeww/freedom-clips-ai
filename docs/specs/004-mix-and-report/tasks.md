@@ -7,7 +7,7 @@ Tasks run in this order. Each ends in one commit with its tests.
 - T021. Two-pass loudness, language tag and AI-voice title
 - T022. Exact-join script reduced to a thin command over the same code
 - T023. Quality report in JSON and Markdown
-- T024. Original voice removed with Demucs, once per part; `--keep-voice` keeps the earlier mix
+- T031. Original voice removed with Demucs, once per part; `--keep-voice` keeps the earlier mix
 
 ## Tests for T019 to T022
 
@@ -20,7 +20,7 @@ Tasks run in this order. Each ends in one commit with its tests.
 - Audio and video lengths of a generated 20 s clip differ by less than 20 ms.
 - Existing `dub_align_video.py` defaults and tests keep working.
 
-## Tests for T024
+## Tests for T031
 
 - The film's own tone is gone under every line, dubbed or not, and at full level between lines.
 - The separation runs once for several dubs, shows progress, and leaves no file when it fails.

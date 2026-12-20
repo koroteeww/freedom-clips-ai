@@ -24,7 +24,8 @@ As the person making a dub, I want every line to carry its real spoken time, its
 - **A line is too quiet or short to measure pitch.** It keeps its speaker's label and is marked.
 - **Two people share a line.** The one who speaks longer gets it, and it is marked.
 - **There is no speech.** The transcript is empty and a message says so.
-- **Two women sound alike.** Pitch cannot separate them, so the cast is reviewed before translation.
+- **Two women sound alike.** Pitch cannot separate them, so voices are also compared by a local model, and the cast is reviewed before translation.
+- **The service gives one person several names.** Voices that sound the same get one name through the whole film.
 
 ## Accepted when
 

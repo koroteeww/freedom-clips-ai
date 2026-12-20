@@ -33,6 +33,8 @@ dub = [
   "faster-whisper>=1.2,<2",
   "librosa>=0.11,<1",
   "demucs>=4.1,<5",
+  "sherpa-onnx>=2.0,<3",
+  "scipy>=1.11",
 ]
 preview = [
   "Flask>=3.0,<4",

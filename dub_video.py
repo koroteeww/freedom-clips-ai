@@ -31,7 +31,7 @@ from pathlib import Path
 from openai import OpenAIError
 
 from freedom_clips.config import get_client, load_dotenv
-from freedom_clips.dubbing import cast, fit, quality, render, separate, speech_check, transcript, translate, voices
+from freedom_clips.dubbing import cast, fit, quality, render, separate, speakers as voice_match, speech_check, transcript, translate, voices
 from freedom_clips.dubbing.costs import DEFAULT_LIMIT_USD, SPEECH_PRICES, CostLog
 from freedom_clips.dubbing.project import DEFAULT_ROOT, DubProject, Progress, parse_time, write_text
 from freedom_clips.ffmpeg import require_ffmpeg, run as run_ffmpeg
@@ -111,9 +111,13 @@ def _listen(args: argparse.Namespace, project: DubProject, progress: Progress) -
             words = cast.apply_labels(words, labels)
         lines = transcript.build_lines(transcript.shift(words, -before), project.duration)
 
-    progress.step("measuring pitch for male and female voices")
-    start = round(before * transcript.RATE)
-    speakers = cast.build_cast(lines, audio[start:], transcript.RATE)
+    progress.step("comparing voices, and measuring pitch for male and female")
+    spoken = audio[round(before * transcript.RATE):]
+    if not args.labels:  # labels given by hand are trusted as they are
+        voice_match.match_speakers(
+            lines, voice_match.voice_prints(lines, spoken, transcript.RATE, progress.note)
+        )
+    speakers = cast.build_cast(lines, spoken, transcript.RATE)
     project.save("lines.json", inputs, lines)
     project.save("cast.json", inputs, speakers)
     return lines, speakers
