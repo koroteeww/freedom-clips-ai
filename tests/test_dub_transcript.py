@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import pytest
 
-from freedom_clips.dubbing.transcript import Word, build_lines, is_subtitle_credit, match_times, split_words
+from freedom_clips.dubbing.transcript import (
+    Word, build_lines, is_subtitle_credit, listen_again, match_times, split_words,
+)
 
 
 def heard(*items: tuple[str, float, float]) -> list[Word]:
@@ -78,3 +80,30 @@ def test_real_sentences_are_not_taken_for_credits(text: str):
 
 def test_no_speech_gives_no_lines():
     assert build_lines([], duration=10.0) == []
+
+
+def test_place_that_was_skipped_is_heard_again():
+    def row(number: int, start: float, end: float, text: str) -> dict:
+        return {"id": number, "start": start, "end": end, "text": text, "speaker": "a", "dub": True, "review": []}
+
+    lines = [row(1, 10.0, 12.0, "Он много работал."), row(2, 30.0, 30.0, "Потом родилась вторая дочка."),
+             row(3, 30.0, 30.1, "Ждали конечно мальчика."), row(4, 30.2, 32.0, "И мальчик родился.")]
+    spoken = "Он много работал. Потом родилась вторая дочка. Ждали конечно мальчика. И мальчик родился.".split()
+    asked = []
+
+    def listen(start: float, end: float) -> list[Word]:
+        asked.append((start, end))
+        at = [0.5, 1, 1.5, 6, 6.5, 7, 7.5, 12, 12.5, 13, 20.7, 21, 21.5]
+        return [Word(text, t, t + 0.5) for text, t in zip(spoken, at)]
+
+    assert listen_again(lines, listen) == [2, 3]
+    assert asked == [(9.5, 32.5)]
+    assert [(line["start"], line["end"]) for line in lines] == [(10.0, 12.0), (15.5, 17.5), (21.5, 23.0), (30.2, 32.0)]
+    assert all(line["review"] == [] for line in lines)
+
+
+def test_place_that_stays_unclear_is_marked():
+    lines = [{"id": 1, "start": 5.0, "end": 5.0, "text": "Потом родилась вторая дочка.", "speaker": "a", "dub": True,
+              "review": []}]
+    assert listen_again(lines, lambda start, end: []) == []
+    assert "too fast" in lines[0]["review"][0]

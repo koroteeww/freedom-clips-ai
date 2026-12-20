@@ -37,7 +37,8 @@ ENGINES = {
         Engine("realtime", "openai", "gpt-realtime-2.1-mini",
                _people("cedar ash verse echo ballad", "marin coral sage shimmer")),
         Engine("gemini", "openrouter", "google/gemini-3.8-flash-tts",
-               _people("Charon Iapetus Orus Algieba Schedar Puck", "Kore Sulafat Aoede Vindemiatrix Leda Gacrux")),
+               _people("Charon Iapetus Orus Algieba Schedar Puck Rasalgethi Achird",
+                       "Kore Sulafat Aoede Vindemiatrix Leda Gacrux Autonoe Despina Erinome Zephyr")),
         Engine("eleven", "openrouter", "elevenlabs/eleven-v4",
                _people("george brian daniel bill chris", "sarah matilda alice lily laura"), takes_style=False),
         # OpenAI closes this model on 2027-01-06. It is here only for comparison.

@@ -16,6 +16,7 @@ RATE = 16000
 PAUSE_SEC = 2.0       # silence that ends a line even without a full stop
 UPLOAD_LIMIT_BYTES = 24_000_000  # OpenRouter takes files up to 25 MB
 EDGE_SEC = 0.2        # how far a line may reach past the edge of the part
+FASTEST_SPEECH = 24.0 # letters a second; a line that seems faster was not heard where it is
 SINGING = "singing"   # the speaker of words that are sung; they are never dubbed
 MINOR_SPEAKER = 0.1   # share of a line above which a second speaker is worth a look
 
@@ -191,3 +192,47 @@ def build_lines(words: Sequence[Word], duration: float) -> list[dict[str, Any]]:
 
 def shift(words: Sequence[Word], seconds: float) -> list[Word]:
     return [replace(word, start=word.start + seconds, end=word.end + seconds) for word in words]
+
+
+def _rushed(line: dict[str, Any]) -> bool:
+    return line["dub"] and len(line["text"]) > FASTEST_SPEECH * max(line["end"] - line["start"], 0.05)
+
+
+def listen_again(lines: list[dict[str, Any]], listen: Callable[[float, float], Sequence[Word]]) -> list[int]:
+    """Correct the times of lines that Whisper skipped in a long recording, by hearing only their place again.
+
+    ``listen`` gets the start and end of a piece and returns its words, timed from its start.
+    Returns the ids of the corrected lines. Lines that are still too fast are marked.
+    """
+    corrected: list[int] = []
+    first = 0
+    while first < len(lines):
+        if not _rushed(lines[first]):
+            first += 1
+            continue
+        last = first
+        while last + 1 < len(lines) and _rushed(lines[last + 1]):
+            last += 1
+        # The neighbours are heard too, because they show where this place is.
+        near = lines[max(first - 1, 0): last + 2]
+        begin, end = max(near[0]["start"] - 0.5, 0.0), near[-1]["end"] + 0.5
+        tokens = [(word, str(line["id"])) for line in near for word in line["text"].split()]
+        heard = [word for word in listen(begin, end) if normalize(word.text)]
+        known = {normalize(word.text) for word in heard}
+        timed = match_times(tokens, heard) if heard else []
+        for line in near:
+            if not _rushed(line):
+                continue
+            own = [word for word in timed if word.speaker == str(line["id"])]
+            found = sum(normalize(word.text) in known for word in own)
+            if own and found >= len(own) / 2:
+                start, stop = begin + own[0].start, begin + own[-1].end
+                place = lines.index(line)
+                in_order = place == 0 or start >= lines[place - 1]["start"]
+                if in_order and len(line["text"]) <= FASTEST_SPEECH * (stop - start):
+                    line["start"], line["end"] = round(start, 3), round(stop, 3)
+                    corrected.append(line["id"])
+                    continue
+            line["review"].append("spoken too fast to be true, check the time")
+        first = last + 1
+    return corrected

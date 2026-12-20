@@ -111,6 +111,13 @@ def _listen(args: argparse.Namespace, project: DubProject, progress: Progress) -
             words = cast.apply_labels(words, labels)
         lines = transcript.build_lines(transcript.shift(words, -before), project.duration)
 
+        def listen(start: float, end: float) -> list[transcript.Word]:
+            progress.note(f"listening again to {start:.0f}-{end:.0f} s, where words were skipped")
+            piece = audio[round((before + start) * transcript.RATE): round((before + end) * transcript.RATE)]
+            return transcript.hear(piece, args.language, args.whisper_model)
+
+        transcript.listen_again(lines, listen)
+
     progress.step("comparing voices, and measuring pitch for male and female")
     spoken = audio[round(before * transcript.RATE):]
     if not args.labels:  # labels given by hand are trusted as they are
