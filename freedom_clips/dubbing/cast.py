@@ -11,9 +11,10 @@ from typing import Any
 
 from ..srt import parse_srt
 from .costs import CostLog, transcription_cost
-from .transcript import Token, Word, normalize
+from .transcript import SINGING, Token, Word, normalize
 
 SPEAKER_MODEL = "elevenlabs/scribe-v2"
+SUNG = re.compile(r"\b(по[её]т|поют|пение|sing|singing|sings|singt|singen|gesang|song)\b", re.IGNORECASE)
 MALE_BELOW_HZ = 140.0
 FEMALE_ABOVE_HZ = 160.0
 MIN_VOICED_SEC = 0.3
@@ -53,20 +54,29 @@ def ask_service(client: Any, audio: Path, seconds: float, language: str, model: 
 
 
 def drop_sound_notes(tokens: Sequence[Token]) -> list[Token]:
-    """Remove notes such as ``[background music]``, which may be spread over several words."""
+    """Remove notes such as ``[background music]``, which may be spread over several words.
+
+    Words that follow a note such as ``[choir sings]`` get the speaker ``singing``, until
+    another note or another speaker.
+    """
     result: list[Token] = []
-    inside = False
+    inside, note, sung, singer = False, "", False, None
     for text, speaker in tokens:
         kept = ""
         for char in text:
             if char == "[":
-                inside = True
+                inside, note = True, ""
             elif char == "]":
                 inside = False
-            elif not inside:
+                sung, singer = bool(SUNG.search(note)), speaker
+            elif inside:
+                note += char
+            else:
                 kept += char
+        note += " "
         if kept.strip():
-            result.append((kept.strip(), speaker))
+            sung = sung and speaker == singer
+            result.append((kept.strip(), SINGING if sung else speaker))
     return result
 
 

@@ -95,9 +95,9 @@ def _listen(args: argparse.Namespace, project: DubProject, progress: Progress) -
             service_inputs = {"language": args.language, "speaker_model": args.speaker_model}
             tokens = project.load("service.json", service_inputs)
             if tokens is None:
-                mp3 = transcript.extract_speech(project.video, project.folder / "speech.mp3", begin, length)
+                sound = transcript.extract_speech(project.video, project.folder / "speech.ogg", begin, length)
                 tokens = cast.ask_service(
-                    get_client("openrouter"), mp3, length, args.language, args.speaker_model,
+                    get_client("openrouter"), sound, length, args.language, args.speaker_model,
                     CostLog(project.folder / "costs.jsonl", args.limit_usd),
                 )
                 project.save("service.json", service_inputs, tokens)
@@ -485,9 +485,11 @@ def report(args: argparse.Namespace) -> dict:
     ]
     body = _table(["Dub", "Lines", "Typical start error", "Largest", "Sped up", "Fastest", "Wording match",
                    "Loudness, dub / film", "Peak", "To check"], rows)
-    edges = [f"- {line['text']}" for line in lines if not line["dub"]]
-    if edges:
-        body += ["", "## Not dubbed, cut by the edge of the part", "", *edges]
+    for title, sung in (("cut by the edge of the part", False), ("singing", True)):
+        left = [f"- {line['text']}" for line in lines
+                if not line["dub"] and (line["speaker"] == transcript.SINGING) == sung]
+        if left:
+            body += ["", f"## Not dubbed, {title}", "", *left]
     for key, item in results.items():
         if item["problems"]:
             body += ["", f"## {key}: to check", "", *(f"- {problem}" for problem in item["problems"])]

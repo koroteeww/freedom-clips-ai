@@ -105,6 +105,14 @@ def test_second_run_is_free_and_keeps_hand_edits(costs: CostLog):
     assert model.requests == []
 
 
+@pytest.mark.parametrize("text, term, found", [
+    ("Дочь Вера.", "Вера", True), ("Глубокая вера.", "Вера", False), ("Доверие.", "вер", False),
+    ("В Галерею.", "галере", True), ("Картина Ге.", "Картина Ге", True),
+])
+def test_glossary_tells_names_from_ordinary_words(text: str, term: str, found: bool):
+    assert t._has_term(text, term) is found
+
+
 def test_changed_glossary_term_affects_only_lines_that_use_it(costs: CostLog):
     saved = translate(FakeModel(GERMAN), costs, glossary={"Вера": "Vera"})
     model = FakeModel({2: "Ich schrieb dir, Wera."})

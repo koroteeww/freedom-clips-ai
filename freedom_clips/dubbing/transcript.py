@@ -14,7 +14,9 @@ from ..ffmpeg import run
 
 RATE = 16000
 PAUSE_SEC = 2.0       # silence that ends a line even without a full stop
+UPLOAD_LIMIT_BYTES = 24_000_000  # OpenRouter takes files up to 25 MB
 EDGE_SEC = 0.2        # how far a line may reach past the edge of the part
+SINGING = "singing"   # the speaker of words that are sung; they are never dubbed
 MINOR_SPEAKER = 0.1   # share of a line above which a second speaker is worth a look
 
 
@@ -52,11 +54,20 @@ def normalize(text: str) -> str:
     return "".join(ch for ch in text if unicodedata.category(ch)[0] in "LMN")
 
 
+def upload_bitrate(duration: float) -> int:
+    """Bits per second at which a recording of this length is small enough to upload."""
+    rate = min(int(UPLOAD_LIMIT_BYTES * 8 / duration * 0.9), 48_000)  # Opus may go a little over its target
+    if rate < 16_000:
+        raise ValueError(f"{duration / 3600:.1f} hours is too long for one request. Dub the film in parts.")
+    return rate
+
+
 def extract_speech(video: Path, out: Path, start: float, duration: float) -> Path:
-    """Mono sound at 16 kHz; the format follows the file name."""
+    """Mono sound at 16 kHz: WAV, or Opus small enough to upload if the file name ends in .ogg."""
+    packed = ["-c:a", "libopus", "-b:a", str(upload_bitrate(duration))] if out.suffix == ".ogg" else []
     run([
         "ffmpeg", "-y", "-ss", f"{start:.6f}", "-i", str(video), "-t", f"{duration:.6f}",
-        "-vn", "-ac", "1", "-ar", str(RATE), *(["-b:a", "64k"] if out.suffix == ".mp3" else []), str(out),
+        "-vn", "-ac", "1", "-ar", str(RATE), *packed, str(out),
     ])
     return out
 
@@ -126,7 +137,10 @@ def _line(words: list[Word], duration: float, expect_speaker: bool) -> dict[str,
     review: list[str] = []
     start, end = words[0].start, words[-1].end
     inside = start >= -EDGE_SEC and end <= duration + EDGE_SEC
-    if not inside:
+    sung = words[0].speaker == SINGING
+    if sung:
+        review.append("singing, stays as it is in the film")
+    elif not inside:
         review.append("cut by the edge of the part, will not be dubbed")
     if words[0].guessed or words[-1].guessed:
         review.append("the first or last word was not heard, check the time")
@@ -146,7 +160,7 @@ def _line(words: list[Word], duration: float, expect_speaker: bool) -> dict[str,
         "end": round(min(end, duration), 3),
         "text": " ".join(word.text for word in words).replace('"', "").strip(),
         "speaker": ranked[0] if ranked else "unknown",
-        "dub": inside,
+        "dub": inside and not sung,
         "review": review,
     }
 
@@ -155,7 +169,12 @@ def build_lines(words: Sequence[Word], duration: float) -> list[dict[str, Any]]:
     """Whole sentences inside a part that lasts ``duration`` seconds. Times count from its beginning."""
     groups: list[list[Word]] = []
     for word in words:
-        if not groups or _ends_sentence(groups[-1][-1].text) or word.start - groups[-1][-1].end >= PAUSE_SEC:
+        if (
+            not groups
+            or _ends_sentence(groups[-1][-1].text)
+            or word.start - groups[-1][-1].end >= PAUSE_SEC
+            or (word.speaker == SINGING) != (groups[-1][-1].speaker == SINGING)
+        ):
             groups.append([])
         groups[-1].append(word)
     labelled = any(word.speaker is not None for word in words)

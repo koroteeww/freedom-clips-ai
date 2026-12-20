@@ -88,6 +88,18 @@ def test_notes_about_sounds_are_not_speech():
     assert cast.drop_sound_notes(tokens) == [("В", "b"), ("семье", "b"), ("была", "b")]
 
 
+def test_singing_is_a_line_of_its_own_and_is_not_dubbed():
+    tokens = cast.drop_sound_notes([
+        ("[поет", "a"), ("хор]", "a"), ("Святый", "a"), ("Боже", "a"), ("Он", "b"), ("верил.", "b"),
+        ("[поет]", "a"), ("Слава", "a"), ("[музыка]", "a"), ("Вот.", "a"),
+    ])
+    assert [speaker for _, speaker in tokens] == ["singing", "singing", "b", "b", "singing", "a"]
+    lines = build_lines([Word(text, i, i + 0.9, speaker) for i, (text, speaker) in enumerate(tokens)], duration=10.0)
+    assert [(item["text"], item["dub"]) for item in lines] == [
+        ("Святый Боже", False), ("Он верил.", True), ("Слава", False), ("Вот.", True)]
+    assert "singing" in lines[0]["review"][0]
+
+
 class FakeService:
     def __init__(self, reply: dict):
         self.calls: list[dict] = []

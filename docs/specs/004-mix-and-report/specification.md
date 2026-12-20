@@ -20,6 +20,7 @@ As a viewer, I want to hear one clear voice at a steady level with the film's mu
 ## Clarifications
 
 - **The dub ends before the original speaker does.** The music plays alone until both have finished.
+- **Somebody sings.** The singing is not dubbed and stays in the film.
 - **A sentence is cut by the edge of the part.** It is not dubbed, and its original voice is removed too.
 - **A line cannot fit.** Rendering stops and names the line. Nothing is cut off or pushed later.
 - **An audio file is missing.** Rendering stops instead of leaving silence.

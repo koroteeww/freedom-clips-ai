@@ -90,6 +90,10 @@ def test_original_voice_is_gone_when_the_music_is_separated(film: Path, tmp_path
     assert level(dub.video, 440, 9.2, 10.8) == pytest.approx(full, abs=1.0)  # between lines the film is untouched
     assert level(dub.video, 880, 9.2, 10.8) < alone - 35
 
+    sung = {**edge, "speaker": "singing"}
+    dub = render.render_dub(film, path, [sung, *LINES], tmp_path / "sung", "de", LENGTH, lambda m: None, music)
+    assert level(dub.video, 440, 0.1, 1.4) == pytest.approx(level(dub.video, 440, 16.0, 19.0), abs=1.0)
+
 
 def test_short_voice_missing_from_the_transcript_is_found_and_singing_is_kept(tmp_path: Path):
     """A 0.5 s word at 3 s, a spoken line at 6-8 s, and 7 s of singing from 11 s."""

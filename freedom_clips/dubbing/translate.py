@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import unicodedata
 from collections.abc import Sequence
 from typing import Any
@@ -64,6 +65,12 @@ def problems(source: str, text: str) -> list[str]:
     return ["contains untranslated words"] if left and len(_letters_of(text)) > 1 else []
 
 
+def _has_term(text: str, term: str) -> bool:
+    """A term matches the beginning of a word. Names keep their capital: Вера is a person, вера is faith."""
+    ignore = 0 if term[:1].isupper() else re.IGNORECASE
+    return re.search(rf"(?<!\w){re.escape(term)}", text, ignore) is not None
+
+
 def _ask(
     client: Any, model: str, instructions: str, payload: dict[str, Any], count: int, costs: CostLog, stage: str
 ) -> dict[int, str]:
@@ -118,7 +125,7 @@ def translate(
         if not line["dub"]:
             continue
         number, voice = line["id"], cast[line["speaker"]]["voice"]
-        terms = {term: word for term, word in glossary.items() if term.lower() in line["text"].lower()}
+        terms = {term: word for term, word in glossary.items() if _has_term(line["text"], term)}
         keys[number] = make_plan_cache_key(
             {"text": line["text"], "voice": voice, "terms": terms, "target": target, "model": model,
              "prompt": PROMPT_VERSION}

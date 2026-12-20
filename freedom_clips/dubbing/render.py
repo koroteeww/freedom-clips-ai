@@ -19,10 +19,12 @@ from ..ffmpeg import run
 from . import voices
 from .fit import FASTEST
 from .quality import loudness
+from .transcript import SINGING
 
 UNDER_SPEECH_DB = -16.0  # the film's sound while somebody speaks, when the original voice is kept
 VOICE_MARGIN_SEC = 0.3   # line times are measured, so the original voice is removed a little wider
 AUDIBLE_VOICE_DB = -45.0 # separated voice above this is heard; where nobody speaks it stays below -60
+SINGING_MARGIN_SEC = 5.0 # sung words are timed badly, so nothing is removed this close to them
 LONGEST_STRAY_SEC = 5.0  # a longer voice that is not in the transcript is probably singing, which belongs to the film
 FADE_SEC = 0.3
 BRIDGE_SEC = 1.0         # a shorter pause between lines is not worth raising the film's sound for
@@ -178,11 +180,17 @@ def render_dub(
     margin = VOICE_MARGIN_SEC if music else 0.0
     quiet = quiet_times(
         # Sentences cut by the edge of the part are not dubbed, but their original voice goes too.
-        [(line["start"] - margin, line["end"] + margin) for line in lines if line["dub"] or music],
+        [(line["start"] - margin, line["end"] + margin) for line in lines
+         if line["dub"] or (music and line["speaker"] != SINGING)],
         [(item["start"], item["end"]) for item in timeline],
     )
     if music:
-        quiet = quiet_times(quiet, stray_voice(film_wav, music, quiet))
+        sung = [line for line in lines if line["speaker"] == SINGING]
+        quiet = quiet_times(quiet, [
+            (start, end) for start, end in stray_voice(film_wav, music, quiet)
+            if not any(start < line["end"] + SINGING_MARGIN_SEC and end > line["start"] - SINGING_MARGIN_SEC
+                       for line in sung)
+        ])
     _duck(film_wav, lowered, quiet, music)
 
     note("mixing and setting the loudness")
