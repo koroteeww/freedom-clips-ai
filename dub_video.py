@@ -237,21 +237,26 @@ def _recorder(project: DubProject, costs: CostLog, speakers: dict, language: str
     return record
 
 
-def _listener(project: DubProject, language: str, progress: Progress):
-    """Transcribes recordings back, each of them once."""
+LISTEN_AT_ONCE = 40  # recordings; what is heard is saved after each group, so a stopped run loses little
+
+
+def _listener(project: DubProject, language: str, progress: Progress, check: bool = True):
+    """Transcribes recordings back, each of them once. Without ``check`` only earlier results are used."""
     model = project.read("settings.json")["whisper_model"]
     file = f"{language}/heard.json"
     known = project.load(file, {"model": model}) or {}
 
-    def listen(paths: list[Path], texts: list[str]) -> list[str]:
-        new = {path: text for path, text in zip(paths, texts) if path.name not in known}
-        if new:
+    def listen(paths: list[Path], texts: list[str]) -> list[str | None]:
+        new = {path: text for path, text in zip(paths, texts) if check and path.name not in known}
+        for first in range(0, len(new), LISTEN_AT_ONCE):
+            group = dict(list(new.items())[first:first + LISTEN_AT_ONCE])
+            progress.note(f"checking recordings {first + 1}-{first + len(group)} of {len(new)}")
             heard = speech_check.listen_back(
-                list(new), list(new.values()), language, model, project.folder / language, progress.note,
+                list(group), list(group.values()), language, model, project.folder / language, progress.note,
             )
-            known.update(zip((path.name for path in new), heard))
+            known.update(zip((path.name for path in group), heard))
             project.save(file, {"model": model}, known)
-        return [known[path.name] for path in paths]
+        return [known.get(path.name) for path in paths]
 
     return listen
 
@@ -367,7 +372,7 @@ def _voice_with(
     by_id = {line["id"]: line for line in lines}
     progress = Progress(project.folder, f"voice {args.to} {engine.name}", total=1)
     record = _recorder(project, costs, speakers, args.to, "voice")
-    listen = _listener(project, args.to, progress)
+    listen = _listener(project, args.to, progress, check=not args.no_check)
 
     # Wording shortened for this voice. The approved translation itself is never changed.
     wording_file = f"{args.to}/{engine.name}/wording.json"
@@ -385,13 +390,21 @@ def _voice_with(
     def shorten(long: list[tuple[dict, int]]) -> dict[int, str]:
         return translate.shorten(get_client(), args.model, long, args.to, costs)
 
+    def save_wording() -> None:
+        project.save(wording_file, {}, [
+            {"id": row["id"], "approved": row.get("approved", row["text"]), "text": row["text"],
+             "rewrites": row["rewrites"]}
+            for row in rows if row.get("rewrites")
+        ])
+
+    def hear(takes: list[fit.Take], texts: list[str]) -> list[str | None]:
+        save_wording()  # before the long check: a stopped run must not pay for other wording again
+        return listen([take.audio for take in takes], texts)
+
     progress.step(f"voicing {len(rows)} lines in {name} (paid)")
-    done = fit.voice_lines(rows, translate.time_for(lines, project.duration), say,
-                           lambda takes, texts: listen([take.audio for take in takes], texts), shorten, progress.note)
-    project.save(wording_file, {}, [
-        {"id": row["id"], "approved": row.get("approved", row["text"]), "text": row["text"], "rewrites": row["rewrites"]}
-        for row in rows if row.get("rewrites")
-    ])
+    done = fit.voice_lines(rows, translate.time_for(lines, project.duration), say, hear, shorten,
+                           progress.note)
+    save_wording()
 
     folder = project.folder / args.to / engine.name
     manifest = [
@@ -399,7 +412,7 @@ def _voice_with(
          "speaker": by_id[item.row["id"]]["speaker"], "text": item.row["text"],
          "audio": Path(os.path.relpath(item.take.audio, folder)).as_posix(),
          "raw_duration": round(item.take.seconds, 3), "tempo": round(item.tempo, 3), "fits": item.fits,
-         "match": item.match.score, "review": item.review}
+         "match": item.match.score if item.match else None, "review": item.review}
         for item in done
     ]
     write_text(folder / "manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
@@ -414,7 +427,8 @@ def _voice_with(
                 [[item.row["id"], item.take.audio.name, item.row["text"], "; ".join(item.review)] for item in check]),
     ])
     progress.finish(f"{len(done)} lines voiced, {len(shortened)} shortened, {len(check)} to listen to")
-    return {"engine": engine.name, "lines": len(done), "shortened": len(shortened),
+    return {"engine": engine.name, "lines": len(done), "not_checked": sum(item.match is None for item in done),
+            "shortened": len(shortened),
             "to_listen": [item.row["id"] for item in check], "do_not_fit": [i.row["id"] for i in done if not i.fits],
             "fastest": round(max((item.tempo for item in done), default=1.0), 2), "review": page}
 
@@ -490,7 +504,8 @@ def report(args: argparse.Namespace) -> dict:
     rows = [
         [key, f"{item['lines']} of {sum(line['dub'] for line in lines)}", f"{item['median_start_error']:.2f} s",
          f"{item['largest_start_error']:.2f} s", item["lines_sped_up"], f"{item['fastest']:.2f}x",
-         f"{item['wording_match']:.0%}", f"{item['dub_lufs']:.1f} / {item['film_lufs']:.1f}", item["true_peak"],
+         f"{item['wording_match']:.0%} of {item['wording_checked']}" if item["wording_checked"] else "not checked",
+         f"{item['dub_lufs']:.1f} / {item['film_lufs']:.1f}", item["true_peak"],
          len(item["problems"])]
         for key, item in results.items()
     ]
@@ -552,6 +567,8 @@ def build_parser() -> argparse.ArgumentParser:
     stage = stages.add_parser("voice", parents=[run, to, wording], help="Voice every line and fit it to its time")
     stage.add_argument("--engine", action="append", choices=list(voices.ENGINES),
                        help="Only this engine (default: every engine chosen for the language)")
+    stage.add_argument("--no-check", action="store_true",
+                       help="Do not listen to new recordings with Whisper, to hear the film sooner")
     stage.set_defaults(handler=voice)
 
     stage = stages.add_parser("render", parents=[run, to], help="Mix the voiced lines with the film's sound")

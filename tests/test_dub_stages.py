@@ -208,3 +208,37 @@ def test_unsuitable_voice_written_by_hand_is_refused_before_paying(video: Path, 
     path.write_text(path.read_text(encoding="utf-8").replace("Charon", "Kore"), encoding="utf-8")
     assert "he is male" in refused(capsys, call(video, "voice"))
     assert world.said == []
+
+
+def test_a_stopped_check_keeps_what_was_heard_and_the_shorter_wording(video, world, capsys, monkeypatch):
+    done(capsys, call(video, "translate"))
+    done(capsys, call(video, "choose", "--engine", "gemini"))
+    monkeypatch.setattr(dub_video, "LISTEN_AT_ONCE", 1)
+    whole, calls = dub_video.speech_check.listen_back, []
+
+    def stops(paths, *rest):
+        calls.append(len(paths))
+        if len(calls) == 2:
+            raise KeyboardInterrupt
+        return whole(paths, *rest)
+
+    monkeypatch.setattr(dub_video.speech_check, "listen_back", stops)
+    with pytest.raises(KeyboardInterrupt):
+        dub_video.main(call(video, "voice"))
+    said, requests = len(world.said), world.requests
+    done(capsys, call(video, "voice"))
+    assert calls == [1, 1, 1]
+    assert (len(world.said), world.requests) == (said, requests)
+
+
+def test_the_film_can_be_made_before_the_recordings_are_checked(video, world, capsys, monkeypatch):
+    done(capsys, call(video, "translate"))
+    done(capsys, call(video, "choose", "--engine", "gemini"))
+    checked = dub_video.speech_check.listen_back
+    monkeypatch.setattr(dub_video.speech_check, "listen_back", None)
+    assert done(capsys, call(video, "voice", "--no-check"))["engines"][0]["not_checked"] == 2
+    done(capsys, call(video, "render"))
+    done(capsys, call(video, "report")[:-2])
+    assert "not checked" in (folder(video) / "report.md").read_text(encoding="utf-8")
+    monkeypatch.setattr(dub_video.speech_check, "listen_back", checked)
+    assert done(capsys, call(video, "voice"))["engines"][0]["not_checked"] == 0

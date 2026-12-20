@@ -553,6 +553,8 @@ python dub_video.py render    --video film.mp4 --start 51:00 --end 54:00 --to de
 python dub_video.py report    --video film.mp4 --start 51:00 --end 54:00
 ```
 
+Checking every recording of a long film with Whisper takes hours. Add `--no-check` to `voice` to mix the film first, and run `voice` again without it to check later. Read the shortened lines in `voice.md` before you render.
+
 | Stage | What it does | Check before going on | Sent to a service |
 |---|---|---|---|
 | `prepare` | Transcript with measured times, speakers, male or female voices | `review.md` | Sound of the part, to OpenRouter and ElevenLabs. Not with `--labels`. |

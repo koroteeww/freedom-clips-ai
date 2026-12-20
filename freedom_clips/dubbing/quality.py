@@ -55,6 +55,7 @@ def _spoken_starts(speech: Path, starts: Sequence[float]) -> list[float | None]:
 
 def check(film: Path, dub: Dub, lines: Sequence[dict[str, Any]]) -> dict[str, Any]:
     rows = json.loads(dub.manifest.read_text(encoding="utf-8"))
+    checked = [row["match"] for row in rows if row["match"] is not None]
     wanted = {line["id"]: line["start"] for line in lines if line["dub"]}
     problems = [f"line {number} is missing" for number in wanted if number not in {row["index"] for row in rows}]
     errors = []
@@ -84,7 +85,8 @@ def check(film: Path, dub: Dub, lines: Sequence[dict[str, Any]]) -> dict[str, An
         "largest_start_error": round(max(errors), 3) if errors else None,
         "lines_sped_up": sum(tempo > 1.001 for tempo in tempos),
         "fastest": max(tempos, default=1.0),
-        "wording_match": round(statistics.mean(row["match"] for row in rows), 3) if rows else None,
+        "wording_match": round(statistics.mean(checked), 3) if checked else None,
+        "wording_checked": len(checked),
         "film_lufs": before.integrated,
         "dub_lufs": after.integrated,
         "true_peak": after.true_peak,

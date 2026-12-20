@@ -7,6 +7,7 @@ import wave
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from difflib import SequenceMatcher
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -80,16 +81,20 @@ def read_wav(path: Path) -> Any:
         return np.frombuffer(file.readframes(file.getnframes()), np.int16).astype("float32") / 32768.0
 
 
-def hear(
-    audio: Any, language: str, model_name: str = "medium", on_progress: Callable[[float], None] | None = None
-) -> list[Word]:
-    """Words with times from a local Whisper model. ``audio`` is 16 kHz mono float32."""
+@lru_cache(maxsize=1)
+def _whisper(model_name: str) -> Any:
     try:
         from faster_whisper import WhisperModel
     except ImportError as exc:
         raise RuntimeError("Local speech recognition is not installed. Run: pip install -e .[dub]") from exc
-    model = WhisperModel(model_name, device="cpu", compute_type="int8")
-    segments, _ = model.transcribe(audio, language=language, word_timestamps=True, condition_on_previous_text=False)
+    return WhisperModel(model_name, device="cpu", compute_type="int8")
+
+
+def hear(
+    audio: Any, language: str, model_name: str = "medium", on_progress: Callable[[float], None] | None = None
+) -> list[Word]:
+    """Words with times from a local Whisper model. ``audio`` is 16 kHz mono float32."""
+    segments, _ = _whisper(model_name).transcribe(audio, language=language, word_timestamps=True, condition_on_previous_text=False)
     words: list[Word] = []
     for segment in segments:
         words += [Word(w.word.strip(), float(w.start), float(w.end)) for w in segment.words or [] if w.word.strip()]

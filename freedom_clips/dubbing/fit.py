@@ -44,11 +44,14 @@ def voice_lines(
     rows: Sequence[dict[str, Any]],
     seconds: dict[int, float],
     say: Callable[[dict[str, Any], int], Take],
-    listen: Callable[[list[Take], list[str]], list[str]],
+    listen: Callable[[list[Take], list[str]], list[str | None]],
     shorten: Callable[[list[tuple[dict[str, Any], int]]], dict[int, str]],
     note: Callable[[str], None],
 ) -> list[Voiced]:
-    """``rows`` are changed in place when a line is shortened; the approved text is kept beside the new one."""
+    """``rows`` are changed in place when a line is shortened; the approved text is kept beside the new one.
+
+    ``listen`` gives None for a recording that was not checked; it is used as it is.
+    """
     while True:
         lines = [Voiced(row, say(row, 1), seconds[row["id"]]) for row in rows]
         long = [line for line in lines
@@ -65,12 +68,15 @@ def voice_lines(
                 row["text"] = shorter[row["id"]]
 
     for line, heard in zip(lines, listen([line.take for line in lines], [line.row["text"] for line in lines])):
-        line.heard, line.match = heard, compare(line.row["text"], heard)
-    wrong = [line for line in lines if not line.match.ok]
+        if heard is not None:
+            line.heard, line.match = heard, compare(line.row["text"], heard)
+    wrong = [line for line in lines if line.match and not line.match.ok]
     if wrong:
         note(f"{len(wrong)} lines do not match their text, voicing them once more")
         second = [say(line.row, 2) for line in wrong]
         for line, take, heard in zip(wrong, second, listen(second, [line.row["text"] for line in wrong])):
+            if heard is None:
+                continue
             match = compare(line.row["text"], heard)
             if (match.ok, match.score) > (line.match.ok, line.match.score):
                 line.take, line.heard, line.match = take, heard, match
@@ -78,6 +84,6 @@ def voice_lines(
     for line in lines:
         if not line.fits:
             line.review.append(f"does not fit: needs {line.needed:.2f}x speed, at most {FASTEST}x is allowed")
-        if not line.match.ok:
+        if line.match and not line.match.ok:
             line.review.append(f"listen to it, this was heard: {line.heard or 'nothing'}")
     return lines
