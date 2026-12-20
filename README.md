@@ -6,6 +6,10 @@ It is a lightweight, inspectable alternative to closed video clipping SaaS produ
 
 > Long video + SRT → AI clip plan → local ffmpeg rendering → Shorts / Reels / TikTok-ready MP4 files.
 
+It also **dubs whole films into other languages**: a separate AI voice for each speaker, the original voice removed, the music kept. See [Dubbing a film](#dubbing-a-film-dub_videopy).
+
+> Film → transcript and speakers → translation → voices → mix with the original music → dubbed MP4 and SRT.
+
 ## TL;DR
 
 - Open-source OpusClip-style workflow.
@@ -17,6 +21,7 @@ It is a lightweight, inspectable alternative to closed video clipping SaaS produ
 - Caches LLM plans so re-rendering does not spend API money again.
 - Supports `--plan-only` and offline `--render-only --plan ...` workflows.
 - Produces MP4, JSON metadata, CSV plans, and sidecar SRT subtitles.
+- Dubs a video or a whole film with `dub_video.py`, with a spending limit and a page to check after each stage.
 - Runs on Windows, Linux, and macOS when Python and ffmpeg are available.
 
 ## What problem does this solve?
@@ -83,15 +88,17 @@ Montage mode can remain chronological or intentionally reorder source beats. Eve
 
 | Question | Answer |
 |---|---|
-| Primary purpose | Convert long-form video + SRT into vertical short-form clips |
+| Primary purpose | Convert long-form video + SRT into vertical short-form clips; dub films into other languages |
 | Main language | Python 3.10+ |
 | Video engine | ffmpeg / ffprobe |
 | LLM API | OpenAI Responses API |
 | Default planning model | `gpt-5.6-luna` |
 | Image generation | None |
-| Input transcription | Existing `.srt` file |
+| Input transcription | Clips: existing `.srt` file. Dubbing: made by `dub_video.py prepare` |
 | Continuous clip script | `ai_opusclip.py` |
 | Montage clip script | `ai_viral_montage_clips.py` |
+| Dubbing script | `dub_video.py` |
+| Dubbing run folders | `dub_runs/` (git-ignored) |
 | Shared package | `freedom_clips/` |
 | Plan cache | `.cache/plans/` |
 | Automated tests | `pytest` |
@@ -104,8 +111,9 @@ For machine-oriented project context, see [`llms.txt`](llms.txt) and [`AGENTS.md
 
 - Python **3.10 or newer**
 - `ffmpeg` and `ffprobe` available in `PATH`
-- an OpenAI API key for planning new clips
-- an SRT transcript that corresponds to the source video
+- an OpenAI API key for planning new clips and for translating a dub
+- for clips: an SRT transcript that corresponds to the source video
+- for dubbing: an OpenRouter API key, for speaker labels and for the Gemini and ElevenLabs voices
 
 You **do not need an API key to render an existing plan**.
 
@@ -114,7 +122,7 @@ You **do not need an API key to render an existing plan**.
 Clone the repository and create a virtual environment:
 
 ```bash
-git clone https://github.com/YOUR_USERNAME/freedom-clips-ai.git
+git clone https://github.com/koroteeww/freedom-clips-ai.git
 cd freedom-clips-ai
 python -m venv .venv
 ```
@@ -139,6 +147,12 @@ Install dependencies:
 pip install -r requirements.txt
 ```
 
+For dubbing (adds Whisper, Demucs and other audio libraries):
+
+```bash
+pip install -e ".[dub]"
+```
+
 For development and tests:
 
 ```bash
@@ -152,19 +166,15 @@ ffmpeg -version
 ffprobe -version
 ```
 
-Set your API key when you want to create a new plan.
+Put your API keys into a `.env` file. Copy [`.env.example`](.env.example) to `.env` and fill it in:
 
-Windows PowerShell:
-
-```powershell
-$env:OPENAI_API_KEY="sk-..."
+```text
+OPENAI_API_KEY=sk-...
+OPENROUTER_API_KEY=sk-or-...
+OPENAI_MODEL=gpt-5.6-luna
 ```
 
-Linux/macOS:
-
-```bash
-export OPENAI_API_KEY="sk-..."
-```
+Every script reads `.env`, and git ignores it. A variable that is already set in the environment wins. `OPENROUTER_API_KEY` is needed only for dubbing, and `OPENAI_MODEL` only changes the model that plans clips.
 
 ## Quick start: continuous clips
 
@@ -445,17 +455,33 @@ The default font resolver tries common Arial, Segoe UI, DejaVu Sans, and Noto fo
 freedom_clips/
 ├── models.py              # Cue and Unit dataclasses
 ├── srt.py                 # SRT parsing, alignment and safe time formatting
+├── config.py              # API keys and model names from the environment or .env
 ├── llm.py                 # OpenAI Responses API + strict JSON + retry/fallback
 ├── plan_cache.py          # deterministic plan cache
 ├── text_overlay.py        # Pillow text rendering
 ├── ffmpeg.py              # ffmpeg/ffprobe commands and rendering
 ├── validation.py          # boundary, overlap and montage validation
+├── dub_align.py           # places dubbed lines on the video timeline
+├── dubbing/               # the stages of dub_video.py
+│   ├── project.py         # resumable run folder
+│   ├── costs.py           # log of paid calls and the spending limit
+│   ├── transcript.py      # lines with measured times
+│   ├── cast.py            # speakers, male or female
+│   ├── speakers.py        # one name per person, by the sound of the voice
+│   ├── translate.py       # translation and shorter wording
+│   ├── voices.py          # voice engines
+│   ├── speech_check.py    # compares each recording with its text
+│   ├── fit.py             # makes each line fit its time
+│   ├── separate.py        # removes the original voice (Demucs)
+│   ├── render.py          # the mix and the finished files
+│   └── quality.py         # measurements for the report
 └── prompts/
     ├── opusclip.py        # generic continuous-clip prompt/schema
-    └── montage.py         # original-footage montage prompt/schema
+    ├── montage.py         # original-footage montage prompt/schema
+    └── dubbing.py         # translation and shortening prompts
 ```
 
-The two top-level scripts are intentionally thin workflow/CLI entry points.
+The top-level clip and dubbing scripts are intentionally thin workflow/CLI entry points.
 
 ## Run tests
 
@@ -475,27 +501,31 @@ The suite covers:
 - overlap rules;
 - montage plan validation;
 - plan-cache determinism;
+- every dubbing stage, with the paid services and Whisper replaced by fakes;
+- no API keys in committed files;
 - an optional local ffmpeg A/V speed integration test.
 
 ## Privacy and data flow
 
-Video rendering is local. The source video itself is not uploaded by these scripts.
+**Clips.** Video rendering is local, and the source video is not uploaded.
 
 When planning a new set of clips, the transcript text or merged transcript units are sent to the configured OpenAI model. If that is not acceptable for a particular source, create a plan yourself and use `--render-only --plan ...`.
+
+**Dubbing.** The picture is never uploaded, but sound and text are: the sound of the part goes to OpenRouter for speaker labels (not with `--labels`), the transcript and glossary go to OpenAI, and the translated lines go to the chosen voice service. Whisper, Demucs, the comparison of speakers and the mix run on your computer. The stage table in [Dubbing a film](#dubbing-a-film-dub_videopy) shows what each stage sends.
+
+**Live preview.** `webrtc_preview/` sends the sound of the video to OpenAI while it plays.
 
 ## What this project is not
 
 Freedom Clips AI is not:
 
-- a web application;
-- a hosted SaaS;
-- a video transcription engine;
+- a hosted web application or SaaS (`webrtc_preview/` is a page on your own computer);
 - a face-tracking editor;
 - a voice-cloning system;
 - a generative-art pipeline;
 - a guarantee that a clip will become viral.
 
-It is a small, hackable clip-planning and local-rendering toolkit.
+It is a small, hackable toolkit for planning clips, dubbing films and rendering both on your own computer.
 
 ## Suggested GitHub topics
 
@@ -543,7 +573,7 @@ These phrases describe actual project capabilities rather than separate landing-
 `dub_video.py` turns a video, or a part of it, into a dubbed version in another language. It works in stages, and each stage ends with a page for a person to check.
 
 ```bash
-pip install -e .[dub]
+pip install -e ".[dub]"
 python dub_video.py prepare   --video film.mp4 --start 51:00 --end 54:00 --language ru
 python dub_video.py translate --video film.mp4 --start 51:00 --end 54:00 --to de --glossary terms.json
 python dub_video.py audition  --video film.mp4 --start 51:00 --end 54:00 --to de
@@ -553,7 +583,11 @@ python dub_video.py render    --video film.mp4 --start 51:00 --end 54:00 --to de
 python dub_video.py report    --video film.mp4 --start 51:00 --end 54:00
 ```
 
-Checking every recording of a long film with Whisper takes hours. Add `--no-check` to `voice` to mix the film first, and run `voice` again without it to check later. Read the shortened lines in `voice.md` before you render.
+Leave out `--start` and `--end` to dub the whole film. Start with a few minutes: it is cheap, and you hear the voices before you pay for the rest.
+
+Checking every recording of a long film with Whisper takes hours. Add `--no-check` to `voice` to mix the film first, and run `voice` again without it to check later.
+
+**Read the shortened lines in `voice.md` before you render.** Automatic shortening can spoil the meaning: in one film "The Volga." became "V". To fix a line, change its text in `<language>/<engine>/wording.json` and run `voice` again.
 
 | Stage | What it does | Check before going on | Sent to a service |
 |---|---|---|---|
@@ -564,6 +598,28 @@ Checking every recording of a long film with Whisper takes hours. Add `--no-chec
 | `voice` | Voices every line, shortens lines that are too long, transcribes each recording back | `<language>/<engine>/voice.md` | Translation, to the chosen engine; long lines, to OpenAI |
 | `render` | Removes the original voice, keeps the music, adds the dub; writes MP4, SRT and the voice alone | the video | |
 | `report` | Measures every finished dub | `report.md` | |
+
+**Voice engines** for `--engine`:
+
+| Name | Model | Key |
+|---|---|---|
+| `realtime` | OpenAI `gpt-realtime-2.1-mini` | OpenAI |
+| `gemini` | Google `gemini-3.8-flash-tts` | OpenRouter |
+| `eleven` | ElevenLabs `eleven-v4` | OpenRouter |
+| `openai-old` | OpenAI `gpt-4o-mini-tts`, closes on 2027-01-06 | OpenAI |
+
+**What a whole film takes.** A 90-minute Russian documentary with 656 dubbed lines and 15 speakers, dubbed into English with `gemini` in December 2026 on a laptop without a graphics card:
+
+| Step | Cost | Time |
+|---|---|---|
+| Transcript and speakers | $0.33 | – |
+| Translation | $0.37 | – |
+| Voices, including shortened lines | $1.22 | about 40 minutes |
+| Removing the original voice | free | 2 h 40 min |
+| Mix | free | 26 minutes |
+| **Total** | **$1.92** | |
+
+The check with Whisper was skipped for most lines. It would have added about 1.5 to 3 hours. The run folder took several gigabytes.
 
 Everything is kept in `dub_runs/`. Corrections made by hand in the JSON files survive a second run, which pays only for lines that changed. A run folder stops at $5 unless `--limit-usd` says otherwise.
 
@@ -647,7 +703,7 @@ Read [`AGENTS.md`](AGENTS.md) before making automated refactors. The design prio
 
 ## Version
 
-This package is the refactored **0.2.0** implementation derived from the project code-review specification in [`docs/CODE_REVIEW_SPEC.md`](docs/CODE_REVIEW_SPEC.md).
+This package is the refactored **0.2.0** implementation derived from the project code-review specification in [`docs/CODE_REVIEW_SPEC.md`](docs/CODE_REVIEW_SPEC.md). The dubbing workflow was added after it; see "Unreleased" in [`CHANGELOG.md`](CHANGELOG.md).
 
 ## About the author
 
