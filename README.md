@@ -1,5 +1,7 @@
 # Freedom Clips AI — Open-Source OpusClip Alternative in Python
 
+> **A whole 90-minute film (89:44) dubbed into English for $1.92 in API calls.** With all the tests, the project spent $2.71. [What it took](#dubbing-a-film-dub_videopy)
+
 **Freedom Clips AI** turns long videos, podcasts, interviews, lectures, speeches, webinars, and conference recordings into vertical short-form clips using **Python, OpenAI, SRT subtitles, Pillow, and ffmpeg**.
 
 It is a lightweight, inspectable alternative to closed video clipping SaaS products. The clip-selection logic is **topic-agnostic and language-agnostic by default**: the model infers the subject, language, audience, and editorial tone from the supplied transcript.
